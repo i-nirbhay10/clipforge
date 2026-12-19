@@ -1,113 +1,113 @@
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+# Clipora
 
-# Getting Started
+Offline-first Android mobile video editor built with **React Native CLI (TypeScript strict mode)**, **Shopify React Native Skia**, **Reanimated 4**, and a native **Android Kotlin + Jetpack Media3** video engine.
 
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
+## Toolchain & Compatibility
 
-## Step 1: Start Metro
+Verified in this workspace:
 
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
+- **React Native**: `0.89.1` (New Architecture + Hermes + Edge-to-Edge)
+- **React**: `19.3.0`
+- **TypeScript**: `6.0.3` (strict mode)
+- **Node.js**: `v26.1.0` / **npm**: `11.13.0`
+- **Java**: OpenJDK `17.0.19`
+- **Gradle**: `9.4.1` / **Kotlin**: `2.3.21`
+- **Android SDK**: `compileSdk 37`, `targetSdk 37`, `minSdk 29` (Android 10+), `NDK 28.2.13676358`
+- **Jetpack Media3**: `1.5.1` (ExoPlayer preview + Media3 Transformer export)
 
-To start the Metro dev server, run the following command from the root of your React Native project:
+## Features
+
+- **Splash & Onboarding**: Animated Skia/Reanimated 3D glass visuals with 3-slide onboarding flow.
+- **Home Dashboard & My Projects**: Quick actions (New Project, Import Video, Create from Photos), Quick Tools, Trending Templates carousel, Recent Projects, Grid/List toggle, Search, Draft/Exported filters, Sort (Recent / Oldest / Name), Rename, Duplicate, and Delete.
+- **Native Media Picker**: Android MediaStore browsing (Videos, Photos, Albums), search/sort, numbered multi-selection, disk-cached thumbnails, and Android Photo Picker / SAF fallback.
+- **Multi-Track Video Editor**: Native Media3 ExoPlayer live preview + Fullscreen modal, 4-track Skia timeline (`V1` Video, `V2` Overlay, `A1` Audio waveform, `T1` Text/Subtitles), zoom `0.5x–4.0x`, centered playhead scrubbing, Undo/Redo history, and 8-tool editing dock.
+- **Trim & Split Studio**: Frame-by-frame `-1F`/`+1F` stepping, draggable Start/End trim handles, Split, Trim, Duplicate, and Delete.
+- **Audio Studio**: Music library with search & categories, Sound Effects, Extract Audio from video, native `MediaRecorder` AAC voiceover capture, SAF local audio import, waveform timeline, volume, fade-in/out, trimming, and sync offset.
+- **Text & Subtitle Studio**: Live draggable & animated text overlays, Auto Captions / Subtitle Editor, fonts, sizes, colors, bold/italic/alignment, background & outline, rotation, and bottom text timeline.
+- **Filters & Visual Effects Studio**: Live preview with Before/After/Split compare, 7 filter categories (15 presets), 6 visual effects (`Glitch`, `Blur`, `Light Leaks`, `VHS`, `Motion Blur`, `Cinematic`), intensity slider, and Apply to All Clips.
+- **Transitions Studio**: Interactive animated transition preview between adjacent clips, 6 categories (16 transitions), duration slider (`0.2s–2.0s`), and Apply to All Transitions.
+- **Native Export Pipeline**: Hardware capability detection via `MediaCodecList`, `480p–4K`, `24/30/60 FPS`, MP4 quality tiers, live file-size estimator, Skia radial progress indicator with ETA & cancellation, Save to Device (`Movies/Clipora` via `MediaStore`), and Share sheet.
+- **Profile & Settings + Offline Persistence**: Editable creator profile, default export resolution & frame rate, auto-save settings, download history, and atomic local JSON persistence (`CliporaStorage`).
+
+## Architecture Overview
+
+Clipora follows a **non-destructive, offline-first architecture**:
+
+- Original device media is never mutated.
+- Editing state lives in a serializable TypeScript/JSON timeline model (`src/types/project.ts`) managed by Redux Toolkit (`src/store/slices/projectsSlice.ts` and `src/store/slices/settingsSlice.ts`), persisted atomically via `CliporaStorage` (`src/database/localStorePersistence.ts`), with Zustand (`src/store/useEditorUiStore.ts`) for high-frequency transient editor UI state.
+- Native Android processing lives under `android/app/src/main/java/com/clipforge/` and is registered via `ClipForgePackage`.
+
+### Folder Structure
+
+```text
+src/
+  components/         # Reusable UI primitives, AppErrorBoundary, CliporaLogo, AppIcon
+  screens/            # Top-level route screens (Splash, Onboarding, Home, MediaPicker,
+                      #   Editor, TrimSplit, AudioEditor, TextEditor, FiltersEffects,
+                      #   Transitions, Export)
+  navigation/         # Strictly typed React Navigation native-stack setup
+  features/
+    onboarding/       # Skia 3D illustrations, pagination pills
+    dashboard/        # Header, quick actions, templates, Profile & Settings tab
+    projects/         # My Projects grid/list view, ProjectCard, modals
+    media/            # Android MediaStore & Photo Picker/SAF bridge + tiles
+    editor/           # EditorTopBar, EditorPreviewArea, NativeVideoSurface, toolbars
+    timeline/         # Skia ruler, waveform, multi-track clip blocks & seams
+    trimSplit/        # Precision draggable trim handles & transport bar
+    audio/            # Music/SFX catalog, voiceover bridge, audio inspector
+    text/             # Draggable animated text preview, style & subtitle inspector
+    filters/          # 15 filters, 6 visual effects, Before/After/Split compare
+    transitions/      # 16 transitions, adjacent clips seam switcher, animated preview
+    export/           # Native Media3 export service, Skia progress ring, success view
+    profile/          # Edit profile, preference picker, download history modals
+  store/              # Redux Toolkit store & Zustand transient UI store
+  database/           # Atomic native local persistence bridge & debounced auto-save
+  hooks/              # Typed Redux hooks
+  services/           # Native Kotlin engine bridge contracts
+  types/              # Non-destructive project & timeline models
+  utils/              # Formatters, IDs, project factories
+  theme/              # Dark purple/blue theme tokens & navigation theme
+
+android/app/src/main/java/com/clipforge/
+  MainActivity.kt     # ReactActivity with react-native-screens fragment guard
+  MainApplication.kt  # Registers autolinked packages + ClipForgePackage
+  modules/            # ClipForgePackage, CliporaMediaModule, CliporaAudioModule,
+                      #   CliporaExportModule
+  preview/            # CliporaPreviewView & CliporaPreviewViewManager (Media3 ExoPlayer)
+  storage/            # CliporaStorageModule (atomic app-private JSON persistence)
+```
+
+## Development Commands
+
+Install dependencies:
 
 ```sh
-# Using npm
+npm install
+```
+
+Run static checks and tests:
+
+```sh
+npm run typecheck
+npm run lint
+npm test
+```
+
+Start Metro bundler:
+
+```sh
 npm start
-
-# OR using Yarn
-yarn start
 ```
 
-## Step 2: Build and run your app
-
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
-
-### Android
+Build and launch on an attached Android 10+ device or emulator:
 
 ```sh
-# Using npm
 npm run android
-
-# OR using Yarn
-yarn android
 ```
 
-### iOS
+Build a debug APK directly with Gradle (single-ABI fast build for modern ARM64 devices):
 
-New apps use Swift Package Manager (SPM) for iOS dependencies. `init` sets this up for you, so you do not need CocoaPods or `pod install`.
-
-```sh
-# Using npm
-npm run ios
-
-# OR using Yarn
-yarn ios
+```powershell
+Set-Location android
+.\gradlew.bat assembleDebug -PreactNativeArchitectures=arm64-v8a
 ```
-
-When you add or remove a native library, the next iOS build picks up the change. To refresh the Swift Package Manager setup by hand, run:
-
-```sh
-npx react-native spm update
-```
-
-If `init` printed a warning that the Swift Package Manager setup failed, run this command in the project folder, then try again:
-
-```sh
-npx react-native spm add --deintegrate
-```
-
-#### Using CocoaPods instead
-
-To create a new app with CocoaPods, add `--skip-spm` to the `init` command:
-
-```sh
-npx @react-native-community/cli@latest init MyApp --skip-spm
-```
-
-To switch an existing app from Swift Package Manager to CocoaPods, run:
-
-```sh
-npx react-native spm deinit
-bundle install
-cd ios && bundle exec pod install
-```
-
-With CocoaPods, run `bundle exec pod install` again each time you update your native dependencies. For more information, see the [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
-
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
-
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
-
-## Step 3: Modify your app
-
-Now that you have successfully run the app, let's make changes!
-
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
-
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
-
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
-
-## Congratulations! :tada:
-
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.

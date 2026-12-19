@@ -1,43 +1,50 @@
-/**
- * Sample React Native App
- * https://github.com/facebook/react-native
- *
- * @format
- */
+import React, { useEffect } from 'react';
+import { StatusBar, StyleSheet } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { Provider } from 'react-redux';
+import { AppErrorBoundary } from './src/components';
+import { initializeStorePersistence } from './src/database';
+import { useAppSelector } from './src/hooks';
+import { RootNavigator } from './src/navigation';
+import { store } from './src/store';
+import { AppThemeProvider, darkColors, lightColors } from './src/theme';
 
-import { NewAppScreen } from '@react-native/new-app-screen';
-import { StatusBar, StyleSheet, useColorScheme, View } from 'react-native';
-import {
-  SafeAreaProvider,
-  useSafeAreaInsets,
-} from 'react-native-safe-area-context';
+function ThemedAppShell() {
+  const themeMode = useAppSelector(
+    state => state.settings?.preferences?.themeMode ?? 'light',
+  );
+  const isDark = themeMode === 'dark';
+  const bg = isDark ? darkColors.background : lightColors.background;
 
-function App() {
-  const isDarkMode = useColorScheme() === 'dark';
+  return (
+    <AppThemeProvider mode={themeMode}>
+      <GestureHandlerRootView style={[styles.root, { backgroundColor: bg }]}>
+        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+        <AppErrorBoundary>
+          <RootNavigator />
+        </AppErrorBoundary>
+      </GestureHandlerRootView>
+    </AppThemeProvider>
+  );
+}
+
+export function App() {
+  useEffect(() => {
+    return initializeStorePersistence(store);
+  }, []);
 
   return (
     <SafeAreaProvider>
-      <StatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} />
-      <AppContent />
+      <Provider store={store}>
+        <ThemedAppShell />
+      </Provider>
     </SafeAreaProvider>
   );
 }
 
-function AppContent() {
-  const safeAreaInsets = useSafeAreaInsets();
-
-  return (
-    <View style={styles.container}>
-      <NewAppScreen
-        templateFileName="App.tsx"
-        safeAreaInsets={safeAreaInsets}
-      />
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  container: {
+  root: {
     flex: 1,
   },
 });
