@@ -6,6 +6,11 @@ import {
   StudioSlider,
   StudioSliderPreset,
 } from '../../../components';
+import {
+  MAX_TRACK_VOLUME,
+  MIN_TRACK_VOLUME,
+  TRACK_VOLUME_STEP,
+} from '../../../store/slices/projectsSlice';
 import { colors, radii, spacing, typography } from '../../../theme';
 import { TimelineClip } from '../../../types';
 import {
@@ -29,12 +34,12 @@ interface AudioControlsPanelProps {
 }
 
 const VOLUME_PRESETS: readonly StudioSliderPreset[] = [
-  { label: '0%', value: 0, testID: 'audio-vol-0' },
+  { label: '0%', value: MIN_TRACK_VOLUME, testID: 'audio-vol-0' },
   { label: '50%', value: 0.5, testID: 'audio-vol-50' },
   { label: '75%', value: 0.75, testID: 'audio-vol-75' },
   { label: '100%', value: 1, testID: 'audio-vol-100' },
   { label: '125%', value: 1.25, testID: 'audio-vol-125' },
-  { label: '150%', value: 1.5, testID: 'audio-vol-150' },
+  { label: '150%', value: MAX_TRACK_VOLUME, testID: 'audio-vol-150' },
 ];
 const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const FADE_STEPS_MS = [0, 500, 1000, 2000, 3000];
@@ -166,9 +171,9 @@ export function AudioControlsPanel({
           label="Volume"
           hideHeader
           value={clip.isMuted ? 0 : clip.volume}
-          min={0}
-          max={1.5}
-          step={0.05}
+          min={MIN_TRACK_VOLUME}
+          max={MAX_TRACK_VOLUME}
+          step={TRACK_VOLUME_STEP}
           presets={VOLUME_PRESETS}
           formatValue={v => `${Math.round(v * 100)}%`}
           onChange={onChangeVolume}

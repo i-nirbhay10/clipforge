@@ -1,6 +1,16 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { AppIcon, StudioGradient, StudioSlider } from '../../../../components';
+import {
+  AppIcon,
+  StudioGradient,
+  StudioSlider,
+  StudioSliderPreset,
+} from '../../../../components';
+import {
+  MAX_TRACK_VOLUME,
+  MIN_TRACK_VOLUME,
+  TRACK_VOLUME_STEP,
+} from '../../../../store/slices/projectsSlice';
 import { colors, radii, typography } from '../../../../theme';
 import { TimelineClip } from '../../../../types';
 import {
@@ -28,11 +38,18 @@ interface AudioMixPanelProps {
     fadeOutMs: number,
   ) => void;
   onDeleteAudioClip: (clipId: string) => void;
+  onSyncAllTrackVolumes: (volume: number) => void;
   onAddAudioTrack: () => void;
   onOpenAudioStudio: (initialMode?: AudioSourceMode) => void;
 }
 
 const FADE_OPTIONS = [0, 500, 1500, 3000] as const;
+const SYNC_VOLUME_PRESETS: readonly StudioSliderPreset[] = [
+  { label: '0%', value: 0 },
+  { label: '50%', value: 0.5 },
+  { label: '100%', value: 1 },
+  { label: '150%', value: MAX_TRACK_VOLUME },
+];
 
 export const AudioMixPanel = React.memo(function AudioMixPanelImpl({
   selectedClip,
@@ -46,13 +63,32 @@ export const AudioMixPanel = React.memo(function AudioMixPanelImpl({
   onChangeAudioClipVolume,
   onChangeAudioClipFade,
   onDeleteAudioClip,
+  onSyncAllTrackVolumes,
   onAddAudioTrack,
   onOpenAudioStudio,
 }: AudioMixPanelProps) {
+  const [isVolumeSynced, setIsVolumeSynced] = useState(true);
   const activeAudioClip =
     selectedClip?.type === 'audio'
       ? selectedClip
       : addedAudioClips[addedAudioClips.length - 1] ?? null;
+  const canSyncTracks = Boolean(originalVideoClip && addedAudioClips.length > 0);
+
+  const handleVideoVolumeChange = (volume: number) => {
+    if (canSyncTracks && isVolumeSynced) {
+      onSyncAllTrackVolumes(volume);
+    } else {
+      onChangeOriginalVolume(volume);
+    }
+  };
+
+  const handleAudioVolumeChange = (clipId: string, volume: number) => {
+    if (canSyncTracks && isVolumeSynced) {
+      onSyncAllTrackVolumes(volume);
+    } else {
+      onChangeAudioClipVolume(clipId, volume);
+    }
+  };
 
   return (
     <View style={panelStyles.stack}>
@@ -209,11 +245,12 @@ export const AudioMixPanel = React.memo(function AudioMixPanelImpl({
             label="Original Volume"
             icon="volume"
             value={originalVideoClip.isMuted ? 0 : originalVideoClip.volume}
-            min={0}
-            max={1.5}
-            step={0.05}
+            min={MIN_TRACK_VOLUME}
+            max={MAX_TRACK_VOLUME}
+            step={TRACK_VOLUME_STEP}
+            presets={SYNC_VOLUME_PRESETS}
             formatValue={v => `${Math.round(v * 100)}%`}
-            onChange={onChangeOriginalVolume}
+            onChange={handleVideoVolumeChange}
           />
         </View>
       ) : null}
@@ -227,11 +264,49 @@ export const AudioMixPanel = React.memo(function AudioMixPanelImpl({
               Tracks ({addedAudioClips.length})
             </Text>
           </View>
-          {activeAudioClip ? (
-            <Text style={panelStyles.monoValue}>
-              {formatTimecode(activeAudioClip.timelineDurationMs)}
-            </Text>
-          ) : null}
+          <View style={styles.sectionHeaderRight}>
+            {canSyncTracks ? (
+              <Pressable
+                testID="audio-volume-sync-toggle"
+                accessibilityRole="switch"
+                accessibilityState={{ checked: isVolumeSynced }}
+                accessibilityLabel={
+                  isVolumeSynced
+                    ? 'Audio and video volumes synchronized'
+                    : 'Synchronize audio and video volumes'
+                }
+                onPress={() => {
+                  triggerHapticSelection();
+                  setIsVolumeSynced(prev => !prev);
+                }}
+                style={[
+                  styles.syncPill,
+                  isVolumeSynced && styles.syncPillActive,
+                ]}>
+                <AppIcon
+                  name="link"
+                  size={11}
+                  color={
+                    isVolumeSynced
+                      ? colors.onSecondaryContainer
+                      : colors.textSecondary
+                  }
+                />
+                <Text
+                  style={[
+                    styles.syncPillText,
+                    isVolumeSynced && styles.syncPillTextActive,
+                  ]}>
+                  {isVolumeSynced ? 'Vol Synced' : 'Sync Vol'}
+                </Text>
+              </Pressable>
+            ) : null}
+            {activeAudioClip ? (
+              <Text style={panelStyles.monoValue}>
+                {formatTimecode(activeAudioClip.timelineDurationMs)}
+              </Text>
+            ) : null}
+          </View>
         </View>
 
         {addedAudioClips.length === 0 ? (
@@ -314,12 +389,13 @@ export const AudioMixPanel = React.memo(function AudioMixPanelImpl({
                   label={`${activeAudioClip.displayName} Volume`}
                   icon="volume"
                   value={activeAudioClip.isMuted ? 0 : activeAudioClip.volume}
-                  min={0}
-                  max={1.5}
-                  step={0.05}
+                  min={MIN_TRACK_VOLUME}
+                  max={MAX_TRACK_VOLUME}
+                  step={TRACK_VOLUME_STEP}
+                  presets={SYNC_VOLUME_PRESETS}
                   formatValue={v => `${Math.round(v * 100)}%`}
                   onChange={v =>
-                    onChangeAudioClipVolume(activeAudioClip.id, v)
+                    handleAudioVolumeChange(activeAudioClip.id, v)
                   }
                 />
 
@@ -374,6 +450,36 @@ const styles = StyleSheet.create({
     gap: 8,
     flex: 1,
     minWidth: 0,
+  },
+  sectionHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  syncPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.pill,
+    backgroundColor: colors.cardBackground,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  syncPillActive: {
+    backgroundColor: colors.secondaryContainer,
+    borderColor: colors.accentBorder,
+  },
+  syncPillText: {
+    ...typography.caption,
+    fontSize: 10,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  syncPillTextActive: {
+    color: colors.onSecondaryContainer,
+    fontWeight: '700',
   },
   audioThumb: {
     width: 34,

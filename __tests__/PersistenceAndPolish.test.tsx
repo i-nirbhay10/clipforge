@@ -8,6 +8,7 @@ import {
   initializeStorePersistence,
   PROJECTS_STORAGE_KEY,
   SETTINGS_STORAGE_KEY,
+  waitForStoreHydration,
 } from '../src/database/localStorePersistence';
 import { EditorPreviewArea } from '../src/features/editor/components/EditorPreviewArea';
 import {
@@ -17,7 +18,11 @@ import {
 } from '../src/store/slices/projectsSlice';
 import {
   hydrateSettings,
+  setAppLanguage,
   setAutoSaveEnabled,
+  setDefaultExportResolution,
+  setOnboardingCompleted,
+  setThemeMode,
   settingsReducer,
   updateUserProfile,
 } from '../src/store/slices/settingsSlice';
@@ -151,6 +156,60 @@ describe('Offline Persistence, Error Boundary & Preview Parity', () => {
 
     expect(store.getState().settings.preferences.language).toBe('Japanese');
     expect(store.getState().settings.preferences.autoSaveEnabled).toBe(false);
+  });
+
+  test('persists onboarding status, profile fields, preferences, and projects immediately across simulated app restart', async () => {
+    const disk = new Map<string, string>();
+    NativeModules.CliporaStorage = {
+      readItem: jest.fn(async (key: string) => disk.get(key) ?? null),
+      writeItem: jest.fn(async (key: string, value: string) => {
+        disk.set(key, value);
+        return true;
+      }),
+      removeItem: jest.fn(async (key: string) => {
+        disk.delete(key);
+        return true;
+      }),
+    };
+
+    // Session 1: complete onboarding, edit profile & preferences, create a project, then exit immediately
+    const session1Store = makeTestStore();
+    const cleanup1 = initializeStorePersistence(session1Store);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    session1Store.dispatch(setOnboardingCompleted(true));
+    session1Store.dispatch(
+      updateUserProfile({
+        username: 'Nirbhay Studio',
+        email: 'nirbhay@clipforge.dev',
+        avatarAccent: '#D97706',
+      }),
+    );
+    session1Store.dispatch(setThemeMode('dark'));
+    session1Store.dispatch(setDefaultExportResolution('4K'));
+    session1Store.dispatch(setAppLanguage('Hindi'));
+    session1Store.dispatch(createProject({ name: 'Saved Reel Cut' }));
+
+    // Immediate exit (flushes pending project write without waiting for debounce timer)
+    cleanup1();
+
+    // Session 2: cold restart with a fresh Redux store restores every field from disk
+    const session2Store = makeTestStore();
+    const cleanup2 = initializeStorePersistence(session2Store);
+    await waitForStoreHydration();
+
+    const restored = session2Store.getState();
+    expect(restored.settings.hasCompletedOnboarding).toBe(true);
+    expect(restored.settings.profile.username).toBe('Nirbhay Studio');
+    expect(restored.settings.profile.email).toBe('nirbhay@clipforge.dev');
+    expect(restored.settings.profile.avatarAccent).toBe('#D97706');
+    expect(restored.settings.preferences.themeMode).toBe('dark');
+    expect(restored.settings.preferences.defaultExportResolution).toBe('4K');
+    expect(restored.settings.preferences.language).toBe('Hindi');
+    expect(restored.projects.items.map(p => p.name)).toContain('Saved Reel Cut');
+
+    cleanup2();
   });
 
   test('AppErrorBoundary catches render errors and recovers on retry', () => {

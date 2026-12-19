@@ -1,4 +1,4 @@
-import { NativeModules } from 'react-native';
+import { AppState, AppStateStatus, NativeModules } from 'react-native';
 import type { EnhancedStore } from '@reduxjs/toolkit';
 import type { RootState } from '../store';
 import { hydrateProjects } from '../store/slices/projectsSlice';
@@ -11,23 +11,27 @@ interface CliporaStorageNativeModule {
   removeItem(key: string): Promise<boolean>;
 }
 
-type IdleCallbackFn = (
-  callback: () => void,
-  options?: { timeout?: number },
-) => number;
-
 const PROJECTS_STORAGE_KEY = 'clipora_projects_v1';
 const SETTINGS_STORAGE_KEY = 'clipora_settings_v1';
-const PERSIST_DEBOUNCE_MS = 1000;
+const PROJECTS_DEBOUNCE_MS = 350;
 
-function runWhenIdle(task: () => void) {
-  const idleFn = (globalThis as { requestIdleCallback?: IdleCallbackFn })
-    .requestIdleCallback;
-  if (typeof idleFn === 'function') {
-    idleFn(task, { timeout: 500 });
-  } else {
-    task();
-  }
+let activeHydrationPromise: Promise<void> | null = null;
+let storeHydratedFlag = false;
+
+export function isStoreHydrated(): boolean {
+  return storeHydratedFlag;
+}
+
+export function hasPendingStoreHydration(): boolean {
+  return activeHydrationPromise !== null && !storeHydratedFlag;
+}
+
+/**
+ * Resolves once the active store hydration pass from native Android storage has
+ * settled (or immediately if persistence has not been initialized yet).
+ */
+export function waitForStoreHydration(): Promise<void> {
+  return activeHydrationPromise ?? Promise.resolve();
 }
 
 function getNativeStorage(): CliporaStorageNativeModule | null {
@@ -94,81 +98,180 @@ export async function hydrateStoreFromDisk(
 }
 
 /**
- * Hydrates persisted local projects & settings from app-private Android storage
- * and subscribes to future Redux updates with debounced atomic disk writes.
- * Returns a cleanup function that cancels pending timers and unsubscribes.
+ * Hydrates persisted local projects & user settings (including onboarding
+ * completion, profile fields, preferences, and export history) from app-private
+ * Android storage, persists settings immediately, debounces project writes with
+ * automatic AppState background/unmount flushing, and preserves any user edits
+ * that happen before disk hydration settles.
  */
 export function initializeStorePersistence(
   store: EnhancedStore<RootState>,
 ): () => void {
   let isActive = true;
   let isHydrated = false;
-  let lastProjectsRef = store.getState().projects.items;
-  let lastSettingsRef = store.getState().settings;
-  let projectsTimer: ReturnType<typeof setTimeout> | null = null;
-  let settingsTimer: ReturnType<typeof setTimeout> | null = null;
+  let dirtyProjectsBeforeHydration = false;
+  let dirtySettingsBeforeHydration = false;
 
-  hydrateStoreFromDisk(store)
-    .catch(() => {
-      // Non-fatal: continue cleanly with in-memory defaults
-    })
-    .finally(() => {
+  const initialState = store.getState();
+  let lastProjectsRef = initialState.projects.items;
+  let lastSettingsRef = initialState.settings;
+  let pendingProjectsSnapshot: Project[] | null = null;
+  let projectsTimer: ReturnType<typeof setTimeout> | null = null;
+
+  storeHydratedFlag = false;
+
+  const flushProjectsNow = () => {
+    if (projectsTimer) {
+      clearTimeout(projectsTimer);
+      projectsTimer = null;
+    }
+    if (pendingProjectsSnapshot !== null) {
+      const snapshot = pendingProjectsSnapshot;
+      pendingProjectsSnapshot = null;
+      writeStorageJson(PROJECTS_STORAGE_KEY, snapshot);
+    }
+  };
+
+  const hydrationPromise = (async () => {
+    try {
+      const [persistedProjects, persistedSettings] = await Promise.all([
+        readStorageJson<Project[]>(PROJECTS_STORAGE_KEY),
+        readStorageJson<Partial<SettingsState>>(SETTINGS_STORAGE_KEY),
+      ]);
+
       if (!isActive) {
         return;
       }
-      lastProjectsRef = store.getState().projects.items;
-      lastSettingsRef = store.getState().settings;
-      isHydrated = true;
-    });
+
+      if (Array.isArray(persistedProjects) && persistedProjects.length > 0) {
+        store.dispatch(hydrateProjects(persistedProjects));
+      }
+
+      if (persistedSettings && typeof persistedSettings === 'object') {
+        if (dirtySettingsBeforeHydration) {
+          // User already changed settings before disk load completed: merge disk
+          // values underneath the fresher in-session settings so nothing resets.
+          const currentSettings = store.getState().settings;
+          const mergedSettings: Partial<SettingsState> = {
+            hasCompletedOnboarding:
+              currentSettings.hasCompletedOnboarding ||
+              Boolean(persistedSettings.hasCompletedOnboarding),
+            profile: {
+              ...persistedSettings.profile,
+              ...currentSettings.profile,
+            },
+            preferences: {
+              ...persistedSettings.preferences,
+              ...currentSettings.preferences,
+            },
+            downloadHistory:
+              currentSettings.downloadHistory.length > 0
+                ? currentSettings.downloadHistory
+                : persistedSettings.downloadHistory ?? [],
+          };
+          store.dispatch(hydrateSettings(mergedSettings));
+        } else {
+          store.dispatch(hydrateSettings(persistedSettings));
+        }
+      }
+    } catch {
+      // Non-fatal: continue cleanly with in-memory defaults
+    } finally {
+      if (isActive) {
+        const postHydrate = store.getState();
+        lastProjectsRef = postHydrate.projects.items;
+        lastSettingsRef = postHydrate.settings;
+        isHydrated = true;
+        storeHydratedFlag = true;
+
+        // Immediately persist any mutations that occurred before hydration finished
+        if (dirtySettingsBeforeHydration) {
+          dirtySettingsBeforeHydration = false;
+          writeStorageJson(SETTINGS_STORAGE_KEY, postHydrate.settings);
+        }
+        if (
+          dirtyProjectsBeforeHydration &&
+          postHydrate.settings.preferences.autoSaveEnabled
+        ) {
+          dirtyProjectsBeforeHydration = false;
+          writeStorageJson(PROJECTS_STORAGE_KEY, postHydrate.projects.items);
+        }
+      }
+    }
+  })();
+
+  activeHydrationPromise = hydrationPromise;
 
   const unsubscribe = store.subscribe(() => {
-    if (!isHydrated || !isActive) {
+    if (!isActive) {
       return;
     }
     const state = store.getState();
+
+    if (!isHydrated) {
+      if (state.settings !== lastSettingsRef) {
+        dirtySettingsBeforeHydration = true;
+        lastSettingsRef = state.settings;
+      }
+      if (state.projects.items !== lastProjectsRef) {
+        dirtyProjectsBeforeHydration = true;
+        lastProjectsRef = state.projects.items;
+      }
+      return;
+    }
+
+    // Persist user settings, profile fields & onboarding state immediately so
+    // restarting the app right after saving never loses user edits.
+    if (state.settings !== lastSettingsRef) {
+      lastSettingsRef = state.settings;
+      writeStorageJson(SETTINGS_STORAGE_KEY, state.settings);
+    }
 
     if (
       state.projects.items !== lastProjectsRef &&
       state.settings.preferences.autoSaveEnabled
     ) {
       lastProjectsRef = state.projects.items;
+      pendingProjectsSnapshot = state.projects.items;
       if (projectsTimer) {
         clearTimeout(projectsTimer);
       }
-      const snapshot = state.projects.items;
       projectsTimer = setTimeout(() => {
-        runWhenIdle(() => {
-          if (isActive) {
-            writeStorageJson(PROJECTS_STORAGE_KEY, snapshot);
-          }
-        });
-      }, PERSIST_DEBOUNCE_MS);
-    }
-
-    if (state.settings !== lastSettingsRef) {
-      lastSettingsRef = state.settings;
-      if (settingsTimer) {
-        clearTimeout(settingsTimer);
-      }
-      const snapshot = state.settings;
-      settingsTimer = setTimeout(() => {
-        runWhenIdle(() => {
-          if (isActive) {
-            writeStorageJson(SETTINGS_STORAGE_KEY, snapshot);
-          }
-        });
-      }, PERSIST_DEBOUNCE_MS);
+        if (isActive) {
+          flushProjectsNow();
+        }
+      }, PROJECTS_DEBOUNCE_MS);
     }
   });
 
+  // Flush any pending project writes whenever the app moves to background/inactive
+  const appStateSub =
+    typeof AppState?.addEventListener === 'function'
+      ? AppState.addEventListener('change', (nextState: AppStateStatus) => {
+          if (nextState === 'background' || nextState === 'inactive') {
+            flushProjectsNow();
+          }
+        })
+      : null;
+
   return () => {
+    flushProjectsNow();
+    if (dirtySettingsBeforeHydration) {
+      dirtySettingsBeforeHydration = false;
+      writeStorageJson(SETTINGS_STORAGE_KEY, store.getState().settings);
+    }
+    if (
+      dirtyProjectsBeforeHydration &&
+      store.getState().settings.preferences.autoSaveEnabled
+    ) {
+      dirtyProjectsBeforeHydration = false;
+      writeStorageJson(PROJECTS_STORAGE_KEY, store.getState().projects.items);
+    }
     isActive = false;
     unsubscribe();
-    if (projectsTimer) {
-      clearTimeout(projectsTimer);
-    }
-    if (settingsTimer) {
-      clearTimeout(settingsTimer);
+    appStateSub?.remove();
+    if (activeHydrationPromise === hydrationPromise) {
+      activeHydrationPromise = null;
     }
   };
 }

@@ -6,11 +6,14 @@ import { EditorScreen } from '../src/screens/EditorScreen';
 import {
   addAudioTrackClip,
   createProjectFromMedia,
+  DEFAULT_AUDIO_TRACK_VOLUME,
   deleteClip,
+  MAX_TRACK_VOLUME,
   projectsReducer,
   setAllVideoAudioMuted,
   setAllVideoAudioVolume,
   splitClipAtPlayhead,
+  syncAllTrackVolumes,
   trimClip,
   undoTimeline,
   updateAudioClipSettings,
@@ -74,6 +77,9 @@ describe('Independent Original & Added Audio Management', () => {
     expect(getAudioClips()).toHaveLength(2);
     expect(getVideoClip().isMuted).toBe(false);
     expect(getVideoClip().volume).toBe(1);
+    // By default, newly added audio tracks match the maximum video track volume (1.5 / 150%)
+    expect(DEFAULT_AUDIO_TRACK_VOLUME).toBe(MAX_TRACK_VOLUME);
+    expect(getAudioClips().every(c => c.volume === MAX_TRACK_VOLUME)).toBe(true);
 
     // 2. Mute & adjust original video audio -> added audio tracks stay unaffected
     store.dispatch(setAllVideoAudioMuted({ projectId, muted: true }));
@@ -130,6 +136,11 @@ describe('Independent Original & Added Audio Management', () => {
     // 5. Undo restores the removed SFX layer cleanly
     store.dispatch(undoTimeline({ projectId }));
     expect(getAudioClips()).toHaveLength(3);
+
+    // 6. syncAllTrackVolumes synchronizes both video and audio tracks together
+    store.dispatch(syncAllTrackVolumes({ projectId, volume: 1.2 }));
+    expect(getVideoClip().volume).toBe(1.2);
+    expect(getAudioClips().every(c => c.volume === 1.2)).toBe(true);
   });
 
   it('exposes independent Original Audio and Added Audio controls with per-track deletion and Undo toast in EditorScreen', async () => {
@@ -193,9 +204,35 @@ describe('Independent Original & Added Audio Management', () => {
       root.findByProps({ testID: 'editor-tool-audio' }).props.onPress();
     });
 
-    // Both independent sections render simultaneously
+    // Both independent sections render simultaneously with volume sync enabled by default
     expect(root.findByProps({ testID: 'audio-original-section' })).toBeDefined();
     expect(root.findByProps({ testID: 'audio-added-section' })).toBeDefined();
+    expect(
+      root.findByProps({ testID: 'audio-volume-sync-toggle' }).props
+        .accessibilityState.checked,
+    ).toBe(true);
+    expect(
+      store
+        .getState()
+        .projects.items[0]!.timeline.tracks.find(t => t.type === 'audio')!
+        .clips[0]!.volume,
+    ).toBe(MAX_TRACK_VOLUME);
+
+    // Changing video volume while Vol Synced updates BOTH video and audio tracks
+    await ReactTestRenderer.act(() => {
+      root
+        .findByProps({ testID: 'original-audio-volume-slider' })
+        .props.onChange(1.25);
+    });
+    expect(
+      store.getState().projects.items[0]!.timeline.tracks[0]!.clips[0]!.volume,
+    ).toBe(1.25);
+    expect(
+      store
+        .getState()
+        .projects.items[0]!.timeline.tracks.find(t => t.type === 'audio')!
+        .clips[0]!.volume,
+    ).toBe(1.25);
 
     // Mute original video audio -> added audio stays unmuted
     await ReactTestRenderer.act(() => {

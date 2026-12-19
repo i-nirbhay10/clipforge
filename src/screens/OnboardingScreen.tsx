@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useContext, useRef, useState } from 'react';
 import {
   FlatList,
   NativeScrollEvent,
@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ReactReduxContext } from 'react-redux';
 import {
   AppIcon,
   CliporaLogo,
@@ -24,6 +25,8 @@ import {
   PaginationDots,
 } from '../features/onboarding';
 import { RootStackScreenProps } from '../navigation/types';
+import { store as appStore } from '../store';
+import { setOnboardingCompleted } from '../store/slices/settingsSlice';
 import { colors, radii, shadows, spacing, typography } from '../theme';
 import { triggerHapticImpact, triggerHapticSelection } from '../utils';
 
@@ -33,6 +36,8 @@ const BG_GRADIENT = ['#F8FAF7', '#F2F6F3', '#E7EFEA'] as const;
 
 export function OnboardingScreen({ navigation }: Props) {
   const { width, height } = useWindowDimensions();
+  const reduxContext = useContext(ReactReduxContext);
+  const activeStore = reduxContext?.store ?? appStore;
   const listRef = useRef<FlatList<OnboardingSlideItem>>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const scrollProgress = useSharedValue(0);
@@ -43,8 +48,9 @@ export function OnboardingScreen({ navigation }: Props) {
 
   const handleFinish = useCallback(() => {
     triggerHapticImpact();
+    activeStore.dispatch(setOnboardingCompleted(true));
     navigation.replace('Home');
-  }, [navigation]);
+  }, [activeStore, navigation]);
 
   const scrollToSlide = useCallback(
     (index: number) => {

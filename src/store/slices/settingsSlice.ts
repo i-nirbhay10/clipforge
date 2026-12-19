@@ -58,12 +58,14 @@ export interface ExportHistoryEntry {
 }
 
 export interface SettingsState {
+  hasCompletedOnboarding: boolean;
   profile: UserProfile;
   preferences: UserPreferences;
   downloadHistory: ExportHistoryEntry[];
 }
 
 const initialState: SettingsState = {
+  hasCompletedOnboarding: false,
   profile: {
     username: 'Clipforge Creator',
     email: 'creator@clipforge.studio',
@@ -146,7 +148,13 @@ const settingsSlice = createSlice({
     clearDownloadHistory(state) {
       state.downloadHistory = [];
     },
+    setOnboardingCompleted(state, action: PayloadAction<boolean>) {
+      state.hasCompletedOnboarding = action.payload;
+    },
     hydrateSettings(state, action: PayloadAction<Partial<SettingsState>>) {
+      if (typeof action.payload.hasCompletedOnboarding === 'boolean') {
+        state.hasCompletedOnboarding = action.payload.hasCompletedOnboarding;
+      }
       if (action.payload.profile) {
         state.profile = {
           ...state.profile,
@@ -176,6 +184,7 @@ export const {
   setAppLanguage,
   recordExportHistory,
   clearDownloadHistory,
+  setOnboardingCompleted,
   hydrateSettings,
 } = settingsSlice.actions;
 

@@ -7,6 +7,11 @@ import {
   StudioModal,
   StudioSlider,
 } from '../../../../components';
+import {
+  MAX_TRACK_VOLUME,
+  MIN_TRACK_VOLUME,
+  TRACK_VOLUME_STEP,
+} from '../../../../store/slices/projectsSlice';
 import { colors, radii } from '../../../../theme';
 import {
   ClipAnimation,
@@ -282,15 +287,15 @@ export const ContextInspectorPanel = React.memo(
               label="Track Volume"
               icon="volume"
               value={clip.isMuted ? 0 : clip.volume}
-              min={0}
-              max={1.5}
-              step={0.05}
+              min={MIN_TRACK_VOLUME}
+              max={MAX_TRACK_VOLUME}
+              step={TRACK_VOLUME_STEP}
               formatValue={v => `${Math.round(v * 100)}%`}
               presets={[
-                { label: '0%', value: 0 },
+                { label: '0%', value: MIN_TRACK_VOLUME },
                 { label: '50%', value: 0.5 },
                 { label: '100%', value: 1 },
-                { label: '150%', value: 1.5 },
+                { label: '150%', value: MAX_TRACK_VOLUME },
               ]}
               onChange={onChangeAudioVolume}
             />

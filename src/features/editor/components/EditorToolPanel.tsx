@@ -72,6 +72,7 @@ interface EditorToolPanelProps {
     fadeOutMs: number,
   ) => void;
   onDeleteAudioClip: (clipId: string) => void;
+  onSyncAllTrackVolumes: (volume: number) => void;
   onAddAudioTrack: () => void;
   onOpenAudioStudio: (initialMode?: AudioSourceMode) => void;
   // Text & Captions
@@ -250,6 +251,7 @@ function EditorToolPanelBase(props: EditorToolPanelProps) {
           onChangeAudioClipVolume={props.onChangeAudioClipVolume}
           onChangeAudioClipFade={props.onChangeAudioClipFade}
           onDeleteAudioClip={props.onDeleteAudioClip}
+          onSyncAllTrackVolumes={props.onSyncAllTrackVolumes}
           onAddAudioTrack={props.onAddAudioTrack}
           onOpenAudioStudio={props.onOpenAudioStudio}
         />

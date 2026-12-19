@@ -42,6 +42,8 @@ interface TimelineClipBlockProps {
   isLocked?: boolean;
   snapEnabled?: boolean;
   snapTargetsMs?: number[];
+  /** Optional upper timeline bound (ms) so audio clips stay fitted within the video timeline. */
+  maxTimelineEndMs?: number;
   trackKind: 'video' | 'overlay' | 'audio' | 'text';
   onSelect: (clipId: string) => void;
   onLongPress?: (clipId: string) => void;
@@ -84,6 +86,7 @@ function TimelineClipBlockBase({
   isLocked = false,
   snapEnabled = true,
   snapTargetsMs = EMPTY_SNAP_TARGETS,
+  maxTimelineEndMs = 0,
   trackKind,
   onSelect,
   onLongPress,
@@ -113,6 +116,7 @@ function TimelineClipBlockBase({
   );
   const snapEnabledSV = useSharedValue(snapEnabled);
   const snapTargetsSV = useSharedValue<number[]>(snapTargetsMs);
+  const maxTimelineEndMsSV = useSharedValue(maxTimelineEndMs);
   const lastSnappedSV = useSharedValue(-1);
   const lastLiveEmitMsSV = useSharedValue(-1);
 
@@ -124,6 +128,7 @@ function TimelineClipBlockBase({
     minMoveDxSV.value = -(clip.timelineStartMs / 1000) * pixelsPerSecond;
     snapEnabledSV.value = snapEnabled;
     snapTargetsSV.value = snapTargetsMs;
+    maxTimelineEndMsSV.value = maxTimelineEndMs;
     dragOffsetX.value = 0;
     trimLeftPx.value = 0;
     trimRightPx.value = 0;
@@ -138,6 +143,8 @@ function TimelineClipBlockBase({
     clipStartMsSV,
     dragOffsetX,
     isInteracting,
+    maxTimelineEndMs,
+    maxTimelineEndMsSV,
     minMoveDxSV,
     pixelsPerSecond,
     ppsSV,
@@ -360,12 +367,17 @@ function TimelineClipBlockBase({
           'worklet';
           const pps = ppsSV.value;
           const minShift = -(baseWidthSV.value - MIN_CLIP_WIDTH_PX);
-          let px = Math.max(minShift, Math.min(480, event.translationX));
+          const baseEndMs = clipStartMsSV.value + clipDurationMsSV.value;
+          const maxBoundMs = maxTimelineEndMsSV.value;
+          const maxShift =
+            maxBoundMs > 0
+              ? Math.max(minShift, ((maxBoundMs - baseEndMs) / 1000) * pps)
+              : 480;
+          let px = Math.max(minShift, Math.min(maxShift, event.translationX));
           let snappedMs = -1;
 
           if (snapEnabledSV.value) {
             const thresholdMs = (SNAP_THRESHOLD_PX / pps) * 1000;
-            const baseEndMs = clipStartMsSV.value + clipDurationMsSV.value;
             const rawEndMs = baseEndMs + (px / pps) * 1000;
             const snap = findSnapWorklet(
               rawEndMs,
@@ -374,7 +386,7 @@ function TimelineClipBlockBase({
             );
             if (snap >= 0) {
               const snapPx = ((snap - baseEndMs) / 1000) * pps;
-              if (snapPx >= minShift && snapPx <= 480) {
+              if (snapPx >= minShift && snapPx <= maxShift) {
                 px = snapPx;
                 snappedMs = snap;
               }
@@ -421,6 +433,7 @@ function TimelineClipBlockBase({
       isInteracting,
       lastLiveEmitMsSV,
       lastSnappedSV,
+      maxTimelineEndMsSV,
       ppsSV,
       snapEnabledSV,
       snapTargetsSV,
@@ -446,7 +459,21 @@ function TimelineClipBlockBase({
         .onUpdate(event => {
           'worklet';
           const pps = ppsSV.value;
-          let px = Math.max(minMoveDxSV.value, event.translationX);
+          const maxBoundMs = maxTimelineEndMsSV.value;
+          const maxMoveDx =
+            maxBoundMs > 0
+              ? Math.max(
+                  minMoveDxSV.value,
+                  ((maxBoundMs -
+                    (clipStartMsSV.value + clipDurationMsSV.value)) /
+                    1000) *
+                    pps,
+                )
+              : Number.POSITIVE_INFINITY;
+          let px = Math.min(
+            maxMoveDx,
+            Math.max(minMoveDxSV.value, event.translationX),
+          );
           let snappedMs = -1;
 
           if (snapEnabledSV.value) {
@@ -458,9 +485,12 @@ function TimelineClipBlockBase({
               thresholdMs,
             );
             if (snapStart >= 0) {
-              px = Math.max(
-                minMoveDxSV.value,
-                ((snapStart - clipStartMsSV.value) / 1000) * pps,
+              px = Math.min(
+                maxMoveDx,
+                Math.max(
+                  minMoveDxSV.value,
+                  ((snapStart - clipStartMsSV.value) / 1000) * pps,
+                ),
               );
               snappedMs = snapStart;
             } else {
@@ -472,9 +502,12 @@ function TimelineClipBlockBase({
               );
               if (snapEnd >= 0) {
                 const targetStart = Math.max(0, snapEnd - clipDurationMsSV.value);
-                px = Math.max(
-                  minMoveDxSV.value,
-                  ((targetStart - clipStartMsSV.value) / 1000) * pps,
+                px = Math.min(
+                  maxMoveDx,
+                  Math.max(
+                    minMoveDxSV.value,
+                    ((targetStart - clipStartMsSV.value) / 1000) * pps,
+                  ),
                 );
                 snappedMs = snapEnd;
               }
@@ -523,6 +556,7 @@ function TimelineClipBlockBase({
       isInteracting,
       lastLiveEmitMsSV,
       lastSnappedSV,
+      maxTimelineEndMsSV,
       minMoveDxSV,
       ppsSV,
       snapEnabledSV,

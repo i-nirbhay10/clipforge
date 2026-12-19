@@ -236,6 +236,10 @@ function EditorTimelineBase({
     1,
     tracks.filter(t => t.type === 'audio').length,
   );
+  // Keep the visible timeline height constant (4-lane studio footprint) when extra
+  // audio tracks are added, scrolling additional audio layers smoothly inside the stage.
+  const baseStageHeight =
+    RULER_HEIGHT + LANE_V1_H + LANE_V2_H + LANE_A1_H + LANE_T1_H + 2;
   const dynamicStageHeight =
     RULER_HEIGHT +
     LANE_V1_H +
@@ -244,8 +248,8 @@ function EditorTimelineBase({
     LANE_T1_H +
     2;
   const maxVisibleStageHeight = Math.max(150, Math.round(screenHeight * 0.34));
-  const visibleStageHeight = Math.min(dynamicStageHeight, maxVisibleStageHeight);
-  const needsVerticalTrackScroll = dynamicStageHeight > maxVisibleStageHeight;
+  const visibleStageHeight = Math.min(baseStageHeight, maxVisibleStageHeight);
+  const needsVerticalTrackScroll = dynamicStageHeight > visibleStageHeight;
 
   const stageAnimatedStyle = useAnimatedStyle(() => ({
     height: expandProgress.value * visibleStageHeight,
@@ -776,6 +780,15 @@ function EditorTimelineBase({
   const textTrack = tracks.find(t => t.type === 'text');
 
   const mainVideoClips = mainVideoTrack?.clips ?? [];
+  const videoTimelineEndMs = useMemo(
+    () =>
+      (mainVideoTrack?.clips ?? []).reduce(
+        (maxEnd, clip) =>
+          Math.max(maxEnd, clip.timelineStartMs + clip.timelineDurationMs),
+        0,
+      ),
+    [mainVideoTrack],
+  );
   const selectedVideoIndex = selectedClipId
     ? mainVideoClips.findIndex(c => c.id === selectedClipId)
     : -1;
@@ -1561,6 +1574,7 @@ function EditorTimelineBase({
                           isLocked={Boolean(aTrack?.isLocked)}
                           snapEnabled={snapEnabled}
                           snapTargetsMs={snapTargetsByClipId[clip.id]}
+                          maxTimelineEndMs={videoTimelineEndMs}
                           trackKind="audio"
                           onSelect={onSelectClip}
                           onLongPress={onLongPressClip}

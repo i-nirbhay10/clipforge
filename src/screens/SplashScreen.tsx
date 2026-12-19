@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useContext, useEffect, useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
@@ -10,6 +10,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ReactReduxContext } from 'react-redux';
 import Svg, {
   Circle,
   Defs,
@@ -18,7 +19,12 @@ import Svg, {
   Stop,
 } from 'react-native-svg';
 import { CliporaLogo, StudioGradient } from '../components';
+import {
+  hasPendingStoreHydration,
+  waitForStoreHydration,
+} from '../database';
 import { RootStackScreenProps } from '../navigation/types';
+import { RootState, store as appStore } from '../store';
 import { colors, radii, shadows, spacing, typography } from '../theme';
 
 type Props = RootStackScreenProps<'Splash'>;
@@ -28,7 +34,10 @@ const LOADER_TRACK_WIDTH = 188;
 const BG_GRADIENT = ['#F8FAF7', '#F2F6F3', '#E7EFEA'] as const;
 
 export function SplashScreen({ navigation }: Props) {
+  const reduxContext = useContext(ReactReduxContext);
+  const activeStore = reduxContext?.store ?? appStore;
   const hasNavigatedRef = useRef(false);
+  const isMountedRef = useRef(true);
 
   const logoScale = useSharedValue(0.84);
   const logoOpacity = useSharedValue(0);
@@ -40,15 +49,31 @@ export function SplashScreen({ navigation }: Props) {
   const counterRotation = useSharedValue(0);
   const loaderProgress = useSharedValue(0);
 
-  const goToOnboarding = useCallback(() => {
+  const goToNextScreen = useCallback(() => {
     if (hasNavigatedRef.current) {
       return;
     }
-    hasNavigatedRef.current = true;
-    navigation.replace('Onboarding');
-  }, [navigation]);
+
+    const performNavigate = () => {
+      if (hasNavigatedRef.current || !isMountedRef.current) {
+        return;
+      }
+      hasNavigatedRef.current = true;
+      const state = activeStore.getState() as Partial<RootState>;
+      const completed = Boolean(state.settings?.hasCompletedOnboarding);
+      navigation.replace(completed ? 'Home' : 'Onboarding');
+    };
+
+    if (hasPendingStoreHydration()) {
+      waitForStoreHydration().finally(performNavigate);
+      return;
+    }
+
+    performNavigate();
+  }, [activeStore, navigation]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     logoOpacity.value = withTiming(1, {
       duration: 540,
       easing: Easing.out(Easing.cubic),
@@ -98,12 +123,15 @@ export function SplashScreen({ navigation }: Props) {
       easing: Easing.inOut(Easing.quad),
     });
 
-    const timer = setTimeout(goToOnboarding, SPLASH_DURATION_MS);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(goToNextScreen, SPLASH_DURATION_MS);
+    return () => {
+      isMountedRef.current = false;
+      clearTimeout(timer);
+    };
   }, [
     counterRotation,
     footerOpacity,
-    goToOnboarding,
+    goToNextScreen,
     loaderProgress,
     logoOpacity,
     logoScale,
@@ -153,7 +181,7 @@ export function SplashScreen({ navigation }: Props) {
       testID="splash-screen"
       accessibilityRole="button"
       accessibilityLabel="Clipforge splash screen. Tap anywhere to continue."
-      onPress={goToOnboarding}
+      onPress={goToNextScreen}
       style={styles.root}>
       {/* Layered Daylight Editorial Backdrop */}
       <StudioGradient colors={BG_GRADIENT} direction="vertical" />

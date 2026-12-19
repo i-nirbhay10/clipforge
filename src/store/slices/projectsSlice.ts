@@ -24,6 +24,17 @@ import {
   generateId,
 } from '../../utils';
 
+export const MIN_TRACK_VOLUME = 0;
+export const MAX_TRACK_VOLUME = 1.5;
+export const DEFAULT_VIDEO_TRACK_VOLUME = 1;
+/** By default, added audio tracks match the maximum level of the video track volume (150%). */
+export const DEFAULT_AUDIO_TRACK_VOLUME = MAX_TRACK_VOLUME;
+export const TRACK_VOLUME_STEP = 0.05;
+
+export function clampTrackVolume(volume: number): number {
+  return Math.min(MAX_TRACK_VOLUME, Math.max(MIN_TRACK_VOLUME, volume));
+}
+
 export interface ImportedMediaPayload {
   uri: string;
   displayName: string;
@@ -87,7 +98,75 @@ function pushHistorySnapshot(
   state.historyByProjectId[project.id] = history;
 }
 
+function getVideoTimelineEndMs(project: Project): number {
+  const videoTrack = project.timeline.tracks.find(t => t.type === 'video');
+  if (!videoTrack || videoTrack.clips.length === 0) {
+    return 0;
+  }
+  let maxEnd = 0;
+  for (const clip of videoTrack.clips) {
+    const end = clip.timelineStartMs + clip.timelineDurationMs;
+    if (end > maxEnd) {
+      maxEnd = end;
+    }
+  }
+  return maxEnd;
+}
+
+/**
+ * Fits an audio clip's start/duration cleanly within the video track's timeline
+ * bounds so adding, moving, or resizing audio never expands the overall timeline.
+ */
+function clampAudioClipToVideoBounds(clip: TimelineClip, videoEndMs: number) {
+  if (videoEndMs <= 0) {
+    return;
+  }
+  const minDur = Math.min(MIN_CLIP_DURATION_MS, videoEndMs);
+  const maxStart = Math.max(0, videoEndMs - minDur);
+  let startMs = Math.max(0, Math.round(clip.timelineStartMs));
+  if (startMs > maxStart) {
+    startMs = maxStart;
+  }
+  const availableMs = Math.max(minDur, videoEndMs - startMs);
+  const nextDurationMs = Math.max(
+    minDur,
+    Math.min(Math.round(clip.timelineDurationMs), availableMs),
+  );
+  clip.timelineStartMs = startMs;
+  clip.timelineDurationMs = nextDurationMs;
+  clip.sourceEndMs = Math.max(
+    clip.sourceStartMs + minDur,
+    clip.sourceStartMs + Math.round(nextDurationMs * (clip.playbackSpeed || 1)),
+  );
+  const maxFade = Math.floor(nextDurationMs / 2);
+  if (clip.fadeInMs > maxFade) {
+    clip.fadeInMs = maxFade;
+  }
+  if (clip.fadeOutMs > maxFade) {
+    clip.fadeOutMs = maxFade;
+  }
+}
+
 function recalculateTimelineDuration(project: Project) {
+  const videoEndMs = getVideoTimelineEndMs(project);
+  if (videoEndMs > 0) {
+    // Keep overall timeline dimensions anchored to the video track and keep
+    // audio clips fitted inside the video's timeline span.
+    for (const track of project.timeline.tracks) {
+      if (track.type === 'audio') {
+        for (const clip of track.clips) {
+          if (clip.timelineStartMs + clip.timelineDurationMs > videoEndMs) {
+            clampAudioClipToVideoBounds(clip, videoEndMs);
+          }
+        }
+      }
+    }
+    project.timeline.durationMs = videoEndMs;
+    project.durationMs = videoEndMs;
+    project.updatedAt = Date.now();
+    return;
+  }
+
   let maxEnd = 0;
   for (const track of project.timeline.tracks) {
     for (const clip of track.clips) {
@@ -413,10 +492,18 @@ const projectsSlice = createSlice({
       }
       const { edge, deltaMs } = action.payload;
 
-      const nextDuration =
+      const videoEndMs = getVideoTimelineEndMs(project);
+      let nextDuration =
         edge === 'end'
           ? clip.timelineDurationMs + deltaMs
           : clip.timelineDurationMs - deltaMs;
+      if (track.type === 'audio' && edge === 'end' && videoEndMs > 0) {
+        const maxAllowedDuration = Math.max(
+          MIN_CLIP_DURATION_MS,
+          videoEndMs - clip.timelineStartMs,
+        );
+        nextDuration = Math.min(nextDuration, maxAllowedDuration);
+      }
       if (nextDuration < MIN_CLIP_DURATION_MS) {
         return;
       }
@@ -424,10 +511,11 @@ const projectsSlice = createSlice({
       pushHistorySnapshot(state, project, `trim:${clip.id}:${edge}`);
 
       if (edge === 'end') {
+        const appliedEndDelta = nextDuration - clip.timelineDurationMs;
         clip.timelineDurationMs = nextDuration;
         clip.sourceEndMs = Math.max(
           clip.sourceStartMs + MIN_CLIP_DURATION_MS,
-          clip.sourceEndMs + Math.round(deltaMs * clip.playbackSpeed),
+          clip.sourceEndMs + Math.round(appliedEndDelta * clip.playbackSpeed),
         );
       } else {
         const nextStart = Math.max(0, Math.round(clip.timelineStartMs + deltaMs));
@@ -555,7 +643,7 @@ const projectsSlice = createSlice({
         return;
       }
       pushHistorySnapshot(state, project, `vol:${action.payload.clipId}`);
-      loc.clip.volume = Math.min(1.5, Math.max(0, action.payload.volume));
+      loc.clip.volume = clampTrackVolume(action.payload.volume);
       loc.clip.isMuted = loc.clip.volume === 0;
       project.updatedAt = Date.now();
     },
@@ -614,6 +702,12 @@ const projectsSlice = createSlice({
       }
       pushHistorySnapshot(state, project);
       loc.clip.isMuted = !loc.clip.isMuted;
+      if (!loc.clip.isMuted && loc.clip.volume <= 0) {
+        loc.clip.volume =
+          loc.clip.type === 'audio'
+            ? DEFAULT_AUDIO_TRACK_VOLUME
+            : DEFAULT_VIDEO_TRACK_VOLUME;
+      }
       project.updatedAt = Date.now();
     },
     rotateClipBy90(
@@ -838,7 +932,12 @@ const projectsSlice = createSlice({
       if (!loc || loc.track.isLocked) {
         return;
       }
-      const clampedStart = Math.max(0, Math.round(action.payload.timelineStartMs));
+      const videoEndMs = getVideoTimelineEndMs(project);
+      let clampedStart = Math.max(0, Math.round(action.payload.timelineStartMs));
+      if (loc.track.type === 'audio' && videoEndMs > 0) {
+        const minDur = Math.min(MIN_CLIP_DURATION_MS, videoEndMs);
+        clampedStart = Math.min(clampedStart, Math.max(0, videoEndMs - minDur));
+      }
       if (clampedStart === loc.clip.timelineStartMs) {
         return;
       }
@@ -846,6 +945,8 @@ const projectsSlice = createSlice({
       loc.clip.timelineStartMs = clampedStart;
       if (loc.track.type === 'video') {
         resolveVideoTrackOverlaps(loc.track);
+      } else if (loc.track.type === 'audio' && videoEndMs > 0) {
+        clampAudioClipToVideoBounds(loc.clip, videoEndMs);
       }
       recalculateTimelineDuration(project);
     },
@@ -1070,6 +1171,7 @@ const projectsSlice = createSlice({
         sourceStartMs?: number;
         sourceEndMs?: number;
         layerIndex?: number;
+        volume?: number;
       }>,
     ) {
       const project = state.items.find(p => p.id === action.payload.projectId);
@@ -1107,9 +1209,33 @@ const projectsSlice = createSlice({
         action.payload.sourceEndMs !== undefined
           ? action.payload.sourceEndMs - safeSourceStart
           : action.payload.durationMs;
-      const durationMs = Math.max(MIN_CLIP_DURATION_MS, Math.round(rawSpan));
+      const requestedDurationMs = Math.max(
+        MIN_CLIP_DURATION_MS,
+        Math.round(rawSpan),
+      );
+      const videoEndMs = getVideoTimelineEndMs(project);
+      let startMs = Math.max(0, Math.round(action.payload.startMs));
+      let durationMs = requestedDurationMs;
+
+      // Automatically fit the added audio clip inside the video track's timeline
+      // bounds so adding audio never expands or bloats the overall timeline.
+      if (videoEndMs > 0) {
+        const minDur = Math.min(MIN_CLIP_DURATION_MS, videoEndMs);
+        if (startMs >= videoEndMs) {
+          startMs = 0;
+        } else if (startMs > videoEndMs - minDur) {
+          startMs = Math.max(0, videoEndMs - minDur);
+        }
+        const availableMs = Math.max(minDur, videoEndMs - startMs);
+        durationMs = Math.min(requestedDurationMs, availableMs);
+      }
+
       const safeSourceEnd = safeSourceStart + durationMs;
-      const startMs = Math.max(0, Math.round(action.payload.startMs));
+      const defaultFadeMs = Math.min(400, Math.floor(durationMs / 2));
+
+      const defaultAudioVolume = clampTrackVolume(
+        action.payload.volume ?? DEFAULT_AUDIO_TRACK_VOLUME,
+      );
 
       audioTrack.clips.push({
         id: generateId('aud'),
@@ -1123,10 +1249,10 @@ const projectsSlice = createSlice({
         sourceStartMs: safeSourceStart,
         sourceEndMs: safeSourceEnd,
         playbackSpeed: 1,
-        volume: 1,
-        isMuted: false,
-        fadeInMs: 400,
-        fadeOutMs: 400,
+        volume: defaultAudioVolume,
+        isMuted: defaultAudioVolume === 0,
+        fadeInMs: defaultFadeMs,
+        fadeOutMs: defaultFadeMs,
         opacity: 1,
         transform: { position: { x: 0, y: 0 }, scale: 1, rotationDeg: 0 },
         effects: [],
@@ -1171,11 +1297,32 @@ const projectsSlice = createSlice({
       if (!videoTrack || videoTrack.clips.length === 0) {
         return;
       }
-      const clampedVol = Math.min(1.5, Math.max(0, action.payload.volume));
+      const clampedVol = clampTrackVolume(action.payload.volume);
       pushHistorySnapshot(state, project, 'orig_audio_vol');
       for (const clip of videoTrack.clips) {
         clip.volume = clampedVol;
         clip.isMuted = clampedVol === 0;
+      }
+      project.updatedAt = Date.now();
+    },
+    syncAllTrackVolumes(
+      state,
+      action: PayloadAction<{ projectId: string; volume: number }>,
+    ) {
+      const project = state.items.find(p => p.id === action.payload.projectId);
+      if (!project) {
+        return;
+      }
+      const clampedVol = clampTrackVolume(action.payload.volume);
+      pushHistorySnapshot(state, project, 'sync_track_vol');
+      for (const track of project.timeline.tracks) {
+        if (track.isLocked || (track.type !== 'video' && track.type !== 'audio')) {
+          continue;
+        }
+        for (const clip of track.clips) {
+          clip.volume = clampedVol;
+          clip.isMuted = clampedVol === 0;
+        }
       }
       project.updatedAt = Date.now();
     },
@@ -1200,11 +1347,17 @@ const projectsSlice = createSlice({
       }
       pushHistorySnapshot(state, project, `aud:${action.payload.clipId}`);
       if (action.payload.volume !== undefined) {
-        loc.clip.volume = Math.min(1.5, Math.max(0, action.payload.volume));
+        loc.clip.volume = clampTrackVolume(action.payload.volume);
         loc.clip.isMuted = loc.clip.volume === 0;
       }
       if (action.payload.isMuted !== undefined) {
         loc.clip.isMuted = action.payload.isMuted;
+        if (!action.payload.isMuted && loc.clip.volume <= 0) {
+          loc.clip.volume =
+            loc.clip.type === 'audio'
+              ? DEFAULT_AUDIO_TRACK_VOLUME
+              : DEFAULT_VIDEO_TRACK_VOLUME;
+        }
       }
       if (action.payload.fadeInMs !== undefined) {
         loc.clip.fadeInMs = Math.max(
@@ -1236,12 +1389,20 @@ const projectsSlice = createSlice({
       if (!loc || loc.track.isLocked) {
         return;
       }
-      const clampedStart = Math.max(0, Math.round(action.payload.timelineStartMs));
+      const videoEndMs = getVideoTimelineEndMs(project);
+      let clampedStart = Math.max(0, Math.round(action.payload.timelineStartMs));
+      if (loc.track.type === 'audio' && videoEndMs > 0) {
+        const minDur = Math.min(MIN_CLIP_DURATION_MS, videoEndMs);
+        clampedStart = Math.min(clampedStart, Math.max(0, videoEndMs - minDur));
+      }
       if (clampedStart === loc.clip.timelineStartMs) {
         return;
       }
       pushHistorySnapshot(state, project, `sync:${action.payload.clipId}`);
       loc.clip.timelineStartMs = clampedStart;
+      if (loc.track.type === 'audio' && videoEndMs > 0) {
+        clampAudioClipToVideoBounds(loc.clip, videoEndMs);
+      }
       recalculateTimelineDuration(project);
     },
     extractAudioFromVideoClip(
@@ -1274,7 +1435,7 @@ const projectsSlice = createSlice({
         sourceStartMs: loc.clip.sourceStartMs,
         sourceEndMs: loc.clip.sourceEndMs,
         playbackSpeed: loc.clip.playbackSpeed,
-        volume: loc.clip.volume || 1,
+        volume: DEFAULT_AUDIO_TRACK_VOLUME,
         isMuted: false,
         fadeInMs: 0,
         fadeOutMs: 0,
@@ -1798,6 +1959,7 @@ export const {
   addAudioTrackClip,
   setAllVideoAudioMuted,
   setAllVideoAudioVolume,
+  syncAllTrackVolumes,
   updateAudioClipSettings,
   syncAudioClipOffset,
   extractAudioFromVideoClip,

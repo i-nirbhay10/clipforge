@@ -348,6 +348,103 @@ describe('projectsSlice', () => {
       state.items[0]!.timeline.tracks[0]!.clips[1]!.transform.rotationDeg,
     ).toBe(0);
   });
+
+  it('fits added, trimmed, and repositioned audio tracks within video timeline dimensions without expanding overall duration', () => {
+    let state = projectsReducer(
+      undefined,
+      createProjectFromMedia({
+        name: 'Audio Fit Cut',
+        mediaItems: [
+          {
+            uri: 'content://media/video/fit1',
+            displayName: 'main_10s.mp4',
+            mediaType: 'video',
+            durationMs: 10_000,
+            width: 1080,
+            height: 1920,
+          },
+        ],
+      }),
+    );
+
+    const projectId = state.items[0]!.id;
+
+    // 1. Adding a 60s track at 0ms auto-fits to 10s without expanding the timeline
+    state = projectsReducer(
+      state,
+      addAudioTrackClip({
+        projectId,
+        title: 'Long Track 60s',
+        startMs: 0,
+        durationMs: 60_000,
+        sourceUri: 'file:///cache/long.wav',
+      }),
+    );
+    let project = state.items[0]!;
+    let audioClip = project.timeline.tracks.find(t => t.type === 'audio')!
+      .clips[0]!;
+    expect(project.durationMs).toBe(10_000);
+    expect(project.timeline.durationMs).toBe(10_000);
+    expect(audioClip.timelineStartMs).toBe(0);
+    expect(audioClip.timelineDurationMs).toBe(10_000);
+    expect(audioClip.sourceEndMs).toBe(10_000);
+
+    // 2. Trying to extend audio clip past video end stays clamped at 10s
+    state = projectsReducer(
+      state,
+      trimClip({
+        projectId,
+        clipId: audioClip.id,
+        edge: 'end',
+        deltaMs: 5_000,
+      }),
+    );
+    project = state.items[0]!;
+    audioClip = project.timeline.tracks.find(t => t.type === 'audio')!.clips[0]!;
+    expect(audioClip.timelineDurationMs).toBe(10_000);
+    expect(project.durationMs).toBe(10_000);
+
+    // 3. Adding a second audio track mid-video (7s) fits remaining 3s cleanly
+    state = projectsReducer(
+      state,
+      addAudioTrackClip({
+        projectId,
+        title: 'Mid Entry SFX',
+        startMs: 7_000,
+        durationMs: 12_000,
+        layerIndex: 1,
+        sourceUri: 'file:///cache/sfx.wav',
+      }),
+    );
+    project = state.items[0]!;
+    const layer2Clip = project.timeline.tracks.filter(t => t.type === 'audio')[1]!
+      .clips[0]!;
+    expect(layer2Clip.timelineStartMs).toBe(7_000);
+    expect(layer2Clip.timelineDurationMs).toBe(3_000);
+    expect(project.durationMs).toBe(10_000);
+
+    // 4. Trimming the video shorter (10s -> 6s) automatically refits audio tracks to stay within 6s
+    const videoClipId = project.timeline.tracks[0]!.clips[0]!.id;
+    state = projectsReducer(
+      state,
+      trimClip({
+        projectId,
+        clipId: videoClipId,
+        edge: 'end',
+        deltaMs: -4_000,
+      }),
+    );
+    project = state.items[0]!;
+    expect(project.durationMs).toBe(6_000);
+    const allAudio = project.timeline.tracks
+      .filter(t => t.type === 'audio')
+      .flatMap(t => t.clips);
+    for (const aud of allAudio) {
+      expect(aud.timelineStartMs + aud.timelineDurationMs).toBeLessThanOrEqual(
+        6_000,
+      );
+    }
+  });
 });
 
 describe('formatters', () => {

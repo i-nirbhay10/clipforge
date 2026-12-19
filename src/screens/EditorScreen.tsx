@@ -41,6 +41,7 @@ import {
   rotateClipBy90,
   setAllVideoAudioMuted,
   setAllVideoAudioVolume,
+  syncAllTrackVolumes,
   setClipTransition,
   setClipVisualTreatment,
   splitClipAtPlayhead,
@@ -1140,6 +1141,13 @@ export function EditorScreen({ navigation, route }: Props) {
     [dispatch, projectId],
   );
 
+  const handleSyncAllTrackVolumes = useCallback(
+    (volume: number) => {
+      dispatch(syncAllTrackVolumes({ projectId, volume }));
+    },
+    [dispatch, projectId],
+  );
+
   const handleDeleteAudioClip = useCallback(
     (clipId: string) => {
       const target = audioTrackClipsRef.current.find(c => c.id === clipId);
@@ -1768,6 +1776,7 @@ export function EditorScreen({ navigation, route }: Props) {
           onChangeAudioClipVolume={handleChangeAudioClipVolume}
           onChangeAudioClipFade={handleChangeAudioClipFade}
           onDeleteAudioClip={handleDeleteAudioClip}
+          onSyncAllTrackVolumes={handleSyncAllTrackVolumes}
           onAddAudioTrack={handleAddAudioTrack}
           onOpenAudioStudio={handleOpenAudioStudio}
           onAddText={handleAddText}

@@ -365,7 +365,7 @@ describe('Clipora Editor Workspace', () => {
         .clips[0]!.isMuted,
     ).toBe(false);
 
-    // 4. Selecting the audio track independently enables its handles without disturbing the video track
+    // 4. Selecting the audio track independently enables its handles without expanding past video bounds (0..10_000ms)
     await ReactTestRenderer.act(() => {
       root
         .findByProps({ testID: `timeline-clip-${audioClipId}` })
@@ -375,8 +375,9 @@ describe('Clipora Editor Workspace', () => {
     expect(useEditorUiStore.getState().selectedClipId).toBe(audioClipId);
     expect(useEditorUiStore.getState().selectionRangeMs).toEqual({
       startMs: 0,
-      endMs: 14_000,
+      endMs: 10_000,
     });
+    expect(store.getState().projects.items[0]!.durationMs).toBe(10_000);
     expect(
       root.findByProps({ testID: `timeline-trim-left-${audioClipId}` }),
     ).toBeDefined();

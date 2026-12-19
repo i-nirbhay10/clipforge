@@ -1,12 +1,21 @@
 import React from 'react';
+import { configureStore } from '@reduxjs/toolkit';
+import { Provider } from 'react-redux';
 import ReactTestRenderer from 'react-test-renderer';
 import { OnboardingScreen } from '../src/screens/OnboardingScreen';
 import { SplashScreen } from '../src/screens/SplashScreen';
 import { ONBOARDING_SLIDES } from '../src/features/onboarding';
+import { store as appStore } from '../src/store';
+import { projectsReducer } from '../src/store/slices/projectsSlice';
+import {
+  setOnboardingCompleted,
+  settingsReducer,
+} from '../src/store/slices/settingsSlice';
 
 describe('Clipora Splash & Onboarding', () => {
   beforeEach(() => {
     jest.useFakeTimers();
+    appStore.dispatch(setOnboardingCompleted(false));
   });
 
   afterEach(() => {
@@ -114,6 +123,60 @@ describe('Clipora Splash & Onboarding', () => {
 
     await ReactTestRenderer.act(() => {
       tree?.unmount();
+    });
+  });
+
+  it('navigates directly from SplashScreen to Home on subsequent launches once onboarding is completed', async () => {
+    const testStore = configureStore({
+      reducer: {
+        projects: projectsReducer,
+        settings: settingsReducer,
+      },
+    });
+
+    // Complete onboarding -> persists hasCompletedOnboarding = true
+    const onboardingReplace = jest.fn();
+    let onboardingTree: ReactTestRenderer.ReactTestRenderer | undefined;
+    await ReactTestRenderer.act(() => {
+      onboardingTree = ReactTestRenderer.create(
+        <Provider store={testStore}>
+          <OnboardingScreen
+            navigation={{ replace: onboardingReplace } as never}
+            route={{ key: 'Onboarding-3', name: 'Onboarding' } as never}
+          />
+        </Provider>,
+      );
+    });
+    await ReactTestRenderer.act(() => {
+      onboardingTree!.root
+        .findByProps({ testID: 'onboarding-skip-button' })
+        .props.onPress();
+    });
+    expect(onboardingReplace).toHaveBeenCalledWith('Home');
+    expect(testStore.getState().settings.hasCompletedOnboarding).toBe(true);
+    await ReactTestRenderer.act(() => {
+      onboardingTree?.unmount();
+    });
+
+    // Subsequent app launch: SplashScreen routes straight to Home, skipping Onboarding
+    const splashReplace = jest.fn();
+    let splashTree: ReactTestRenderer.ReactTestRenderer | undefined;
+    await ReactTestRenderer.act(() => {
+      splashTree = ReactTestRenderer.create(
+        <Provider store={testStore}>
+          <SplashScreen
+            navigation={{ replace: splashReplace } as never}
+            route={{ key: 'Splash-2', name: 'Splash' } as never}
+          />
+        </Provider>,
+      );
+    });
+    await ReactTestRenderer.act(() => {
+      jest.advanceTimersByTime(2500);
+    });
+    expect(splashReplace).toHaveBeenCalledWith('Home');
+    await ReactTestRenderer.act(() => {
+      splashTree?.unmount();
     });
   });
 });
