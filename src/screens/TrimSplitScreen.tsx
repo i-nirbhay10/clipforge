@@ -101,6 +101,9 @@ export function TrimSplitScreen({ navigation, route }: Props) {
     setIsPlaying(false);
   }, [activeClip]);
 
+  const playheadSourceRef = useRef(playheadSourceMs);
+  playheadSourceRef.current = playheadSourceMs;
+
   // Smooth playback clock bounded strictly inside [trimStartMs, trimEndMs]
   useEffect(() => {
     if (!isPlaying || !activeClip) {
@@ -113,14 +116,15 @@ export function TrimSplitScreen({ navigation, route }: Props) {
       const deltaMs = (now - lastTick) * speed;
       lastTick = now;
 
-      setPlayheadSourceMs(current => {
-        const next = current + deltaMs;
-        if (next >= trimEndMs) {
-          setIsPlaying(false);
-          return trimStartMs;
-        }
-        return next;
-      });
+      const next = playheadSourceRef.current + deltaMs;
+      if (next >= trimEndMs) {
+        playheadSourceRef.current = trimStartMs;
+        setPlayheadSourceMs(trimStartMs);
+        setIsPlaying(false);
+      } else {
+        playheadSourceRef.current = next;
+        setPlayheadSourceMs(next);
+      }
     }, 80);
 
     return () => clearInterval(timer);

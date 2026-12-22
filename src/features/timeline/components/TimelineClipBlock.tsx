@@ -97,10 +97,17 @@ function TimelineClipBlockBase({
 }: TimelineClipBlockProps) {
   const baseLeft =
     leadingInset + (clip.timelineStartMs / 1000) * pixelsPerSecond;
-  const baseWidth = Math.max(
-    MIN_CLIP_WIDTH_PX,
-    (clip.timelineDurationMs / 1000) * pixelsPerSecond,
+  const rawWidth = (clip.timelineDurationMs / 1000) * pixelsPerSecond;
+  const maxRightPx =
+    maxTimelineEndMs > 0
+      ? leadingInset + (maxTimelineEndMs / 1000) * pixelsPerSecond
+      : Number.POSITIVE_INFINITY;
+  const maxAllowedWidth = Math.max(16, maxRightPx - baseLeft);
+  const baseWidth = Math.min(
+    maxAllowedWidth,
+    Math.max(MIN_CLIP_WIDTH_PX, rawWidth),
   );
+  const effectiveMinWidthPx = Math.min(MIN_CLIP_WIDTH_PX, baseWidth);
 
   // UI-thread Reanimated SharedValues for silky 60fps dragging, resizing & magnetic snapping
   const dragOffsetX = useSharedValue(0);
@@ -158,7 +165,7 @@ function TimelineClipBlockBase({
 
   const animatedBlockStyle = useAnimatedStyle(() => {
     const nextWidth = Math.max(
-      MIN_CLIP_WIDTH_PX,
+      effectiveMinWidthPx,
       baseWidthSV.value - trimLeftPx.value + trimRightPx.value,
     );
     return {
@@ -170,7 +177,7 @@ function TimelineClipBlockBase({
 
   const frameCount =
     trackKind === 'video' || trackKind === 'overlay'
-      ? Math.min(8, Math.max(1, Math.ceil(baseWidth / FRAME_TILE_WIDTH)))
+      ? Math.min(16, Math.max(1, Math.ceil(baseWidth / FRAME_TILE_WIDTH)))
       : 0;
 
   const filmstripFrames = useClipFilmstrip(
@@ -678,6 +685,25 @@ function TimelineClipBlockBase({
                 peaks={audioPeaks}
               />
             </View>
+            {clip.beatMarkersMs && clip.beatMarkersMs.length > 0 ? (
+              <View
+                testID={`timeline-beat-markers-${clip.id}`}
+                pointerEvents="none"
+                style={styles.beatMarkersRow}>
+                {clip.beatMarkersMs.map(beatMs => {
+                  const ratio = Math.max(0, Math.min(1, beatMs / safeDur));
+                  return (
+                    <View
+                      key={beatMs}
+                      style={[
+                        styles.beatDiamond,
+                        { left: Math.round(ratio * baseWidth) - 2.5 },
+                      ]}
+                    />
+                  );
+                })}
+              </View>
+            ) : null}
             <View
               pointerEvents="none"
               style={[
@@ -784,9 +810,18 @@ function TimelineClipBlockBase({
               style={[StyleSheet.absoluteFill, styles.filmstripRow]}
               pointerEvents="none">
               {Array.from({ length: frameCount }).map((_, idx) => {
+                const mappedIdx =
+                  filmstripFrames.length > 0
+                    ? Math.min(
+                        filmstripFrames.length - 1,
+                        Math.floor(
+                          (idx / Math.max(1, frameCount)) *
+                            filmstripFrames.length,
+                        ),
+                      )
+                    : -1;
                 const frameUri =
-                  filmstripFrames[idx] ??
-                  filmstripFrames[filmstripFrames.length - 1] ??
+                  (mappedIdx >= 0 ? filmstripFrames[mappedIdx] : undefined) ??
                   clip.thumbnailUri ??
                   undefined;
                 return (
@@ -1202,5 +1237,23 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#FFFFFF',
     transform: [{ rotate: '45deg' }],
+  },
+  beatMarkersRow: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 1,
+    height: 6,
+    overflow: 'hidden',
+  },
+  beatDiamond: {
+    position: 'absolute',
+    bottom: 1,
+    width: 4.5,
+    height: 4.5,
+    backgroundColor: colors.ochre,
+    transform: [{ rotate: '45deg' }],
+    borderWidth: 0.75,
+    borderColor: '#FFFFFF',
   },
 });

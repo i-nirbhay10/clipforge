@@ -4,7 +4,7 @@ import {
   ModalSizePreset,
   StudioModal,
 } from '../../../components';
-import { AudioSourceMode } from '../../audio';
+import { AudioCatalogTrack, AudioSourceMode } from '../../audio';
 import {
   AspectRatioPreset,
   CanvasBackground,
@@ -15,6 +15,7 @@ import {
   ColorGradingSettings,
   CropPreset,
   KeyframeProperty,
+  SpeedRampPresetId,
   TimelineClip,
   TimelineTrack,
   Vec2,
@@ -49,8 +50,10 @@ interface EditorToolPanelProps {
   // Edit
   onOpenPrecisionTrim: () => void;
   onSplit: () => void;
+  onFreezeFrame?: () => void;
   onTrimEnd: (deltaMs: number) => void;
   onChangeSpeed: (speed: number) => void;
+  onSelectSpeedRamp?: (presetId: SpeedRampPresetId) => void;
   onRotate: () => void;
   onFlipHorizontal: () => void;
   onFlipVertical: () => void;
@@ -60,8 +63,6 @@ interface EditorToolPanelProps {
   onDuplicate: () => void;
   onDelete: () => void;
   // Audio
-  onToggleOriginalMute: () => void;
-  onChangeOriginalVolume: (volume: number) => void;
   onExtractOriginalAudio: () => void;
   onSelectAudioClip: (clipId: string) => void;
   onToggleAudioClipMute: (clipId: string) => void;
@@ -73,7 +74,9 @@ interface EditorToolPanelProps {
   ) => void;
   onDeleteAudioClip: (clipId: string) => void;
   onSyncAllTrackVolumes: (volume: number) => void;
+  onToggleBeatMarkers?: (clip: TimelineClip) => void;
   onAddAudioTrack: () => void;
+  onQuickAddCatalogTrack?: (track: AudioCatalogTrack) => void;
   onOpenAudioStudio: (initialMode?: AudioSourceMode) => void;
   // Text & Captions
   onAddText: (
@@ -129,74 +132,74 @@ const TOOL_META: Record<
   {
     title: string;
     icon: AppIconName;
-    tip: string;
+    subtitle: string;
     size: ModalSizePreset;
   }
 > = {
   edit: {
     title: 'Edit Clip',
     icon: 'scissors',
-    tip: 'Trim, split, crop, rotate, flip, resize, reverse, and adjust speed.',
+    subtitle: 'Cut, frame, freeze, or shape playback pace on the active clip.',
     size: 'standard',
   },
   audio: {
     title: 'Audio & Mix',
     icon: 'audio',
-    tip: 'Music library, SFX, voiceover, extraction, volume, and fade controls.',
+    subtitle: 'Add music, SFX, or voiceovers and balance layered levels.',
     size: 'rich',
   },
   text: {
     title: 'Text Overlay',
     icon: 'text',
-    tip: 'Add styled text overlays with custom fonts, colors, and animations.',
+    subtitle: 'Drop styled titles onto the timeline and position them on canvas.',
     size: 'standard',
   },
   stickers: {
-    title: 'Stickers & GIFs',
+    title: 'Stickers & Overlays',
     icon: 'sticker',
-    tip: 'Drop emojis, animated badges, GIFs, or custom image overlays.',
+    subtitle: 'Layer emojis, animated badges, or custom picture-in-picture media.',
     size: 'standard',
   },
   effects: {
     title: 'Visual Effects',
     icon: 'sparkles',
-    tip: 'Apply blur, glow, glitch, light leaks, VHS, and cinematic effects.',
+    subtitle: 'Apply atmospheric looks like glow, VHS scanlines, or letterbox.',
     size: 'standard',
   },
   filters: {
     title: 'Color & Filters',
     icon: 'sliders',
-    tip: 'Apply cinematic filters or fine-tune exposure, contrast, and warmth.',
+    subtitle: 'Pick a curated color grade or fine-tune exposure and warmth.',
     size: 'standard',
   },
   captions: {
     title: 'Captions & Subtitles',
     icon: 'captions',
-    tip: 'Generate timed auto-captions or place custom subtitle cues.',
+    subtitle: 'Generate timed subtitle cues or add individual caption lines.',
     size: 'standard',
   },
   canvas: {
     title: 'Canvas & Backdrop',
     icon: 'aspect',
-    tip: 'Switch aspect ratios, frame rate, solid colors, gradients, or blur.',
+    subtitle: 'Choose output aspect ratio, frame rate, and background fill.',
     size: 'compact',
   },
   transitions: {
     title: 'Transitions',
     icon: 'transition',
-    tip: 'Blend scene cuts with Fade, Slide, Zoom, Whip Blur, or 3D Flip.',
+    subtitle: 'Smoothly blend the cut between two adjacent video clips.',
     size: 'standard',
   },
   animations: {
-    title: 'Animations & Keyframes',
+    title: 'Motion & Keyframes',
     icon: 'keyframe',
-    tip: 'Add entrance, exit, loop motion, and keyframe animation curves.',
+    subtitle: 'Add entrance/exit motion or animate properties over time.',
     size: 'standard',
   },
   advanced: {
     title: 'Advanced Studio',
     icon: 'layers',
-    tip: 'Masking, chroma key, picture-in-picture, layer visibility, and opacity.',
+    subtitle: 'Shape masks, chroma key removal, opacity, and track locking.',
     size: 'rich',
   },
 };
@@ -209,6 +212,20 @@ function EditorToolPanelBase(props: EditorToolPanelProps) {
   }
 
   const meta = TOOL_META[activeTool];
+  const modalBadge =
+    activeTool === 'audio'
+      ? `${props.addedAudioClips.length} ${
+          props.addedAudioClips.length === 1 ? 'track' : 'tracks'
+        }`
+      : activeTool === 'canvas'
+        ? `${props.aspectRatio} · ${props.frameRate}fps`
+        : activeTool === 'edit' && props.selectedClip
+          ? `${props.selectedClip.playbackSpeed.toFixed(1)}x`
+          : activeTool === 'transitions'
+            ? `${Math.max(0, props.videoClips.length - 1)} ${
+                props.videoClips.length - 1 === 1 ? 'cut' : 'cuts'
+              }`
+            : undefined;
 
   return (
     <StudioModal
@@ -216,6 +233,8 @@ function EditorToolPanelBase(props: EditorToolPanelProps) {
       testID={`editor-panel-${activeTool}`}
       closeButtonTestID="editor-panel-close"
       title={meta.title}
+      subtitle={meta.subtitle}
+      badge={modalBadge}
       icon={meta.icon}
       size={meta.size}
       onDismiss={onClose}>
@@ -225,8 +244,10 @@ function EditorToolPanelBase(props: EditorToolPanelProps) {
           initialSubTab={props.initialEditSubTab}
           onOpenPrecisionTrim={props.onOpenPrecisionTrim}
           onSplit={props.onSplit}
+          onFreezeFrame={props.onFreezeFrame}
           onTrimEnd={props.onTrimEnd}
           onChangeSpeed={props.onChangeSpeed}
+          onSelectSpeedRamp={props.onSelectSpeedRamp}
           onRotate={props.onRotate}
           onFlipHorizontal={props.onFlipHorizontal}
           onFlipVertical={props.onFlipVertical}
@@ -241,10 +262,8 @@ function EditorToolPanelBase(props: EditorToolPanelProps) {
       {activeTool === 'audio' ? (
         <AudioMixPanel
           selectedClip={props.selectedClip}
-          originalVideoClip={props.originalVideoClip}
+          hasOriginalVideo={Boolean(props.originalVideoClip)}
           addedAudioClips={props.addedAudioClips}
-          onToggleOriginalMute={props.onToggleOriginalMute}
-          onChangeOriginalVolume={props.onChangeOriginalVolume}
           onExtractOriginalAudio={props.onExtractOriginalAudio}
           onSelectAudioClip={props.onSelectAudioClip}
           onToggleAudioClipMute={props.onToggleAudioClipMute}
@@ -252,7 +271,9 @@ function EditorToolPanelBase(props: EditorToolPanelProps) {
           onChangeAudioClipFade={props.onChangeAudioClipFade}
           onDeleteAudioClip={props.onDeleteAudioClip}
           onSyncAllTrackVolumes={props.onSyncAllTrackVolumes}
+          onToggleBeatMarkers={props.onToggleBeatMarkers}
           onAddAudioTrack={props.onAddAudioTrack}
+          onQuickAddCatalogTrack={props.onQuickAddCatalogTrack}
           onOpenAudioStudio={props.onOpenAudioStudio}
         />
       ) : null}

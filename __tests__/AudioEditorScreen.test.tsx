@@ -197,7 +197,7 @@ describe('Clipora AudioEditorScreen', () => {
       root.findByProps({ testID: 'audio-license-close' }).props.onPress();
     });
 
-    // Open Portion Selector & add the hook cut to the timeline
+    // Open Portion Selector, tap Fit Video, & add the cut to the timeline
     await ReactTestRenderer.act(async () => {
       root
         .findByProps({ testID: 'audio-cut-track-mus_midnight_pulse' })
@@ -206,11 +206,17 @@ describe('Clipora AudioEditorScreen', () => {
     expect(
       root.findByProps({ testID: 'audio-preview-portion-sheet' }),
     ).toBeDefined();
+    expect(
+      root.findByProps({ testID: 'audio-portion-fit-video' }),
+    ).toBeDefined();
     await ReactTestRenderer.act(() => {
       root
         .findByProps({ testID: 'audio-preview-add-selection' })
         .props.onPress();
     });
+    expect(
+      root.findByProps({ testID: 'audio-studio-back-to-editor' }),
+    ).toBeDefined();
 
     let audioClips =
       store

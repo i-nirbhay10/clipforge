@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Image,
   StyleSheet,
@@ -18,10 +18,22 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { AppIcon } from '../../../components';
-import { NativeVideoSurface } from '../../editor';
+import {
+  CanvasSnapGuides,
+  EMPTY_CANVAS_SNAP_GUIDES,
+  MAX_OVERLAY_OFFSET_NORM,
+  MAX_OVERLAY_SCALE,
+  MIN_OVERLAY_SCALE,
+  NativeVideoSurface,
+  normalizeDegrees360,
+  SAFE_ZONE_INSET_RATIO,
+  SAFE_ZONE_SNAP_NORM,
+  SNAP_THRESHOLD_PX,
+  snapAngle360Worklet,
+} from '../../editor';
 import { colors, radii, spacing, typography } from '../../../theme';
 import { AspectRatioPreset, TimelineClip } from '../../../types';
-import { triggerHapticImpact } from '../../../utils';
+import { triggerHapticImpact, triggerHapticTick } from '../../../utils';
 
 interface TextLivePreviewProps {
   aspectRatio: AspectRatioPreset;
@@ -32,6 +44,14 @@ interface TextLivePreviewProps {
   animationTriggerKey: number;
   onSelectTextClip: (clipId: string) => void;
   onDragSelectedPosition: (x: number, y: number) => void;
+  onTransformTextClip?: (
+    clipId: string,
+    patch: {
+      position?: { x: number; y: number };
+      scale?: number;
+      rotationDeg?: number;
+    },
+  ) => void;
 }
 
 function getRatioMultiplier(preset: AspectRatioPreset): number {
@@ -54,8 +74,17 @@ interface AnimatedOverlayItemProps {
   canvasW: number;
   canvasH: number;
   animationTriggerKey: number;
-  onSelect: () => void;
+  onSelectClip: (clipId: string) => void;
   onDragPosition: (x: number, y: number) => void;
+  onTransformClip?: (
+    clipId: string,
+    patch: {
+      position?: { x: number; y: number };
+      scale?: number;
+      rotationDeg?: number;
+    },
+  ) => void;
+  onSnapGuidesChange: (guides: CanvasSnapGuides) => void;
 }
 
 const AnimatedOverlayItem = React.memo(function AnimatedOverlayItemImpl({
@@ -64,21 +93,59 @@ const AnimatedOverlayItem = React.memo(function AnimatedOverlayItemImpl({
   canvasW,
   canvasH,
   animationTriggerKey,
-  onSelect,
+  onSelectClip,
   onDragPosition,
+  onTransformClip,
+  onSnapGuidesChange,
 }: AnimatedOverlayItemProps) {
+  const safeW = Math.max(80, canvasW);
+  const safeH = Math.max(80, canvasH);
+
   const animOpacity = useSharedValue(1);
   const animScale = useSharedValue(1);
   const animTranslateY = useSharedValue(0);
-  const dragOffsetX = useSharedValue(0);
-  const dragOffsetY = useSharedValue(0);
+
+  const txSV = useSharedValue(clip.transform.position.x * safeW);
+  const tySV = useSharedValue(clip.transform.position.y * safeH);
+  const scaleSV = useSharedValue(clip.transform.scale || 1);
+  const rotSV = useSharedValue(normalizeDegrees360(clip.transform.rotationDeg));
+
+  const startTxSV = useSharedValue(0);
+  const startTySV = useSharedValue(0);
+  const startScaleSV = useSharedValue(1);
+  const startRotSV = useSharedValue(0);
+  const canvasWSV = useSharedValue(safeW);
+  const canvasHSV = useSharedValue(safeH);
+  const lastSnapMaskSV = useSharedValue(0);
+  const lastSnapRotSV = useSharedValue(-1);
+  const activeGestureCountSV = useSharedValue(0);
 
   const animationId = clip.textStyle?.animation ?? 'none';
 
   useEffect(() => {
-    dragOffsetX.value = 0;
-    dragOffsetY.value = 0;
-  }, [clip.transform.position.x, clip.transform.position.y, dragOffsetX, dragOffsetY]);
+    canvasWSV.value = safeW;
+    canvasHSV.value = safeH;
+    if (activeGestureCountSV.value === 0) {
+      txSV.value = clip.transform.position.x * safeW;
+      tySV.value = clip.transform.position.y * safeH;
+      scaleSV.value = clip.transform.scale || 1;
+      rotSV.value = normalizeDegrees360(clip.transform.rotationDeg);
+    }
+  }, [
+    activeGestureCountSV,
+    canvasHSV,
+    canvasWSV,
+    clip.transform.position.x,
+    clip.transform.position.y,
+    clip.transform.rotationDeg,
+    clip.transform.scale,
+    rotSV,
+    safeH,
+    safeW,
+    scaleSV,
+    txSV,
+    tySV,
+  ]);
 
   useEffect(() => {
     animOpacity.value = 1;
@@ -129,135 +196,284 @@ const AnimatedOverlayItem = React.memo(function AnimatedOverlayItemImpl({
   const animStyle = useAnimatedStyle(() => ({
     opacity: animOpacity.value,
     transform: [
-      { translateX: dragOffsetX.value },
-      { translateY: animTranslateY.value + dragOffsetY.value },
-      { scale: animScale.value },
+      { translateX: txSV.value },
+      { translateY: tySV.value + animTranslateY.value },
+      { scale: scaleSV.value * animScale.value },
+      { rotate: `${rotSV.value}deg` },
     ],
   }));
 
-  const originXSV = useSharedValue(clip.transform.position.x);
-  const originYSV = useSharedValue(clip.transform.position.y);
-  const canvasWSV = useSharedValue(Math.max(80, canvasW));
-  const canvasHSV = useSharedValue(Math.max(80, canvasH));
-  const latestXSV = useSharedValue(clip.transform.position.x);
-  const latestYSV = useSharedValue(clip.transform.position.y);
-  const movedSV = useSharedValue(false);
-
-  useEffect(() => {
-    originXSV.value = clip.transform.position.x;
-    originYSV.value = clip.transform.position.y;
-    canvasWSV.value = Math.max(80, canvasW);
-    canvasHSV.value = Math.max(80, canvasH);
-  }, [
-    canvasH,
-    canvasHSV,
-    canvasW,
-    canvasWSV,
-    clip.transform.position.x,
-    clip.transform.position.y,
-    originXSV,
-    originYSV,
-  ]);
-
   const handleSelectWithHaptic = useCallback(() => {
     triggerHapticImpact();
-    onSelect();
-  }, [onSelect]);
+    onSelectClip(clip.id);
+  }, [clip.id, onSelectClip]);
 
-  const handleCommitPosition = useCallback(
-    (x: number, y: number) => {
-      onDragPosition(x, y);
+  const handleEmitSnap = useCallback(
+    (guides: CanvasSnapGuides, haptic: boolean) => {
+      if (haptic) {
+        triggerHapticTick(30);
+      }
+      onSnapGuidesChange(guides);
     },
-    [onDragPosition],
+    [onSnapGuidesChange],
   );
 
-  const dragGesture = useMemo(
-    () =>
-      Gesture.Pan()
-        .minPointers(1)
-        .maxPointers(1)
-        .onStart(() => {
-          'worklet';
-          latestXSV.value = originXSV.value;
-          latestYSV.value = originYSV.value;
-          movedSV.value = false;
-          dragOffsetX.value = 0;
-          dragOffsetY.value = 0;
-          scheduleOnRN(handleSelectWithHaptic);
-        })
-        .onUpdate(event => {
-          'worklet';
-          const safeW = canvasWSV.value;
-          const safeH = canvasHSV.value;
-          const nextX = Math.max(
-            -0.45,
-            Math.min(
-              0.45,
-              Math.round((originXSV.value + event.translationX / safeW) * 100) /
-                100,
-            ),
-          );
-          const nextY = Math.max(
-            -0.42,
-            Math.min(
-              0.42,
-              Math.round((originYSV.value + event.translationY / safeH) * 100) /
-                100,
-            ),
-          );
-          latestXSV.value = nextX;
-          latestYSV.value = nextY;
-          movedSV.value = true;
-          dragOffsetX.value = (nextX - originXSV.value) * safeW;
-          dragOffsetY.value = (nextY - originYSV.value) * safeH;
-        })
-        .onFinalize(() => {
-          'worklet';
-          dragOffsetX.value = 0;
-          dragOffsetY.value = 0;
-          if (movedSV.value) {
-            scheduleOnRN(handleCommitPosition, latestXSV.value, latestYSV.value);
-          }
-        }),
+  const handleCommitTransform = useCallback(
+    (
+      finalTx: number,
+      finalTy: number,
+      finalScale: number,
+      finalRot: number,
+    ) => {
+      onSnapGuidesChange(EMPTY_CANVAS_SNAP_GUIDES);
+      const nextX = Number(
+        Math.max(
+          -MAX_OVERLAY_OFFSET_NORM,
+          Math.min(MAX_OVERLAY_OFFSET_NORM, finalTx / safeW),
+        ).toFixed(3),
+      );
+      const nextY = Number(
+        Math.max(
+          -MAX_OVERLAY_OFFSET_NORM,
+          Math.min(MAX_OVERLAY_OFFSET_NORM, finalTy / safeH),
+        ).toFixed(3),
+      );
+      if (onTransformClip) {
+        onTransformClip(clip.id, {
+          position: { x: nextX, y: nextY },
+          scale: Number(
+            Math.max(
+              MIN_OVERLAY_SCALE,
+              Math.min(MAX_OVERLAY_SCALE, finalScale),
+            ).toFixed(2),
+          ),
+          rotationDeg: Math.round(normalizeDegrees360(finalRot)),
+        });
+      } else {
+        onDragPosition(nextX, nextY);
+      }
+    },
     [
-      canvasHSV,
-      canvasWSV,
-      dragOffsetX,
-      dragOffsetY,
-      handleCommitPosition,
-      handleSelectWithHaptic,
-      latestXSV,
-      latestYSV,
-      movedSV,
-      originXSV,
-      originYSV,
+      clip.id,
+      onDragPosition,
+      onSnapGuidesChange,
+      onTransformClip,
+      safeH,
+      safeW,
     ],
   );
+
+  const composedGesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .minPointers(1)
+      .maxPointers(2)
+      .onStart(() => {
+        'worklet';
+        activeGestureCountSV.value += 1;
+        startTxSV.value = txSV.value;
+        startTySV.value = tySV.value;
+        lastSnapMaskSV.value = 0;
+        scheduleOnRN(handleSelectWithHaptic);
+        scheduleOnRN(
+          handleEmitSnap,
+          { ...EMPTY_CANVAS_SNAP_GUIDES, isDragging: true },
+          false,
+        );
+      })
+      .onUpdate(event => {
+        'worklet';
+        const w = canvasWSV.value;
+        const h = canvasHSV.value;
+        const maxX = w * MAX_OVERLAY_OFFSET_NORM;
+        const maxY = h * MAX_OVERLAY_OFFSET_NORM;
+        const safeX = w * SAFE_ZONE_SNAP_NORM;
+        const safeY = h * SAFE_ZONE_SNAP_NORM;
+
+        let nextX = Math.max(
+          -maxX,
+          Math.min(maxX, startTxSV.value + event.translationX),
+        );
+        let nextY = Math.max(
+          -maxY,
+          Math.min(maxY, startTySV.value + event.translationY),
+        );
+
+        let centerX = false;
+        let centerY = false;
+        let safeLeft = false;
+        let safeRight = false;
+        let safeTop = false;
+        let safeBottom = false;
+
+        if (Math.abs(nextX) <= SNAP_THRESHOLD_PX) {
+          nextX = 0;
+          centerX = true;
+        } else if (Math.abs(nextX + safeX) <= SNAP_THRESHOLD_PX) {
+          nextX = -safeX;
+          safeLeft = true;
+        } else if (Math.abs(nextX - safeX) <= SNAP_THRESHOLD_PX) {
+          nextX = safeX;
+          safeRight = true;
+        }
+
+        if (Math.abs(nextY) <= SNAP_THRESHOLD_PX) {
+          nextY = 0;
+          centerY = true;
+        } else if (Math.abs(nextY + safeY) <= SNAP_THRESHOLD_PX) {
+          nextY = -safeY;
+          safeTop = true;
+        } else if (Math.abs(nextY - safeY) <= SNAP_THRESHOLD_PX) {
+          nextY = safeY;
+          safeBottom = true;
+        }
+
+        txSV.value = nextX;
+        tySV.value = nextY;
+
+        const mask =
+          (centerX ? 1 : 0) |
+          (centerY ? 2 : 0) |
+          (safeLeft ? 4 : 0) |
+          (safeRight ? 8 : 0) |
+          (safeTop ? 16 : 0) |
+          (safeBottom ? 32 : 0);
+
+        if (mask !== lastSnapMaskSV.value) {
+          const newlySnapped = (mask & ~lastSnapMaskSV.value) !== 0;
+          lastSnapMaskSV.value = mask;
+          scheduleOnRN(
+            handleEmitSnap,
+            {
+              isDragging: true,
+              centerX,
+              centerY,
+              safeLeft,
+              safeRight,
+              safeTop,
+              safeBottom,
+            },
+            newlySnapped,
+          );
+        }
+      })
+      .onFinalize(() => {
+        'worklet';
+        if (activeGestureCountSV.value <= 0) {
+          return;
+        }
+        activeGestureCountSV.value -= 1;
+        if (activeGestureCountSV.value === 0) {
+          scheduleOnRN(
+            handleCommitTransform,
+            txSV.value,
+            tySV.value,
+            scaleSV.value,
+            rotSV.value,
+          );
+        }
+      });
+
+    const pinch = Gesture.Pinch()
+      .onStart(() => {
+        'worklet';
+        activeGestureCountSV.value += 1;
+        startScaleSV.value = scaleSV.value;
+        scheduleOnRN(handleSelectWithHaptic);
+      })
+      .onUpdate(event => {
+        'worklet';
+        scaleSV.value = Math.max(
+          MIN_OVERLAY_SCALE,
+          Math.min(MAX_OVERLAY_SCALE, startScaleSV.value * event.scale),
+        );
+      })
+      .onFinalize(() => {
+        'worklet';
+        if (activeGestureCountSV.value <= 0) {
+          return;
+        }
+        activeGestureCountSV.value -= 1;
+        if (activeGestureCountSV.value === 0) {
+          scheduleOnRN(
+            handleCommitTransform,
+            txSV.value,
+            tySV.value,
+            scaleSV.value,
+            rotSV.value,
+          );
+        }
+      });
+
+    const rotation = Gesture.Rotation()
+      .onStart(() => {
+        'worklet';
+        activeGestureCountSV.value += 1;
+        startRotSV.value = rotSV.value;
+        lastSnapRotSV.value = -1;
+        scheduleOnRN(handleSelectWithHaptic);
+      })
+      .onUpdate(event => {
+        'worklet';
+        const rawDeg = startRotSV.value + (event.rotation * 180) / Math.PI;
+        const { angle, snappedAnchor } = snapAngle360Worklet(rawDeg);
+        rotSV.value = angle;
+        if (snappedAnchor >= 0 && snappedAnchor !== lastSnapRotSV.value) {
+          lastSnapRotSV.value = snappedAnchor;
+          scheduleOnRN(triggerHapticTick, 30);
+        } else if (snappedAnchor < 0) {
+          lastSnapRotSV.value = -1;
+        }
+      })
+      .onFinalize(() => {
+        'worklet';
+        if (activeGestureCountSV.value <= 0) {
+          return;
+        }
+        activeGestureCountSV.value -= 1;
+        if (activeGestureCountSV.value === 0) {
+          scheduleOnRN(
+            handleCommitTransform,
+            txSV.value,
+            tySV.value,
+            scaleSV.value,
+            rotSV.value,
+          );
+        }
+      });
+
+    return Gesture.Simultaneous(pan, pinch, rotation);
+  }, [
+    activeGestureCountSV,
+    canvasHSV,
+    canvasWSV,
+    handleCommitTransform,
+    handleEmitSnap,
+    handleSelectWithHaptic,
+    lastSnapMaskSV,
+    lastSnapRotSV,
+    rotSV,
+    scaleSV,
+    startRotSV,
+    startScaleSV,
+    startTxSV,
+    startTySV,
+    txSV,
+    tySV,
+  ]);
 
   const style = clip.textStyle;
   if (!style) {
     return null;
   }
 
-  const offsetX = clip.transform.position.x * canvasW;
-  const offsetY = clip.transform.position.y * canvasH;
   const hasStroke = Boolean(style.strokeColor && (style.strokeWidth ?? 0) > 0);
 
   return (
-    <GestureDetector gesture={dragGesture}>
-      <View
+    <GestureDetector gesture={composedGesture}>
+      <Animated.View
         testID={`live-text-overlay-${clip.id}`}
-        style={[
-          styles.overlayAnchor,
-          {
-            transform: [
-              { translateX: offsetX },
-              { translateY: offsetY },
-              { rotate: `${clip.transform.rotationDeg}deg` },
-            ],
-          },
-        ]}>
-        <Animated.View
+        style={[styles.overlayAnchor, animStyle]}>
+        <View
           style={[
             styles.overlayBox,
             isSelected && styles.overlayBoxSelected,
@@ -270,7 +486,6 @@ const AnimatedOverlayItem = React.memo(function AnimatedOverlayItemImpl({
                   borderColor: style.strokeColor,
                 }
               : null,
-            animStyle,
           ]}>
           <Text
             style={[
@@ -289,8 +504,8 @@ const AnimatedOverlayItem = React.memo(function AnimatedOverlayItemImpl({
             ]}>
             {style.content}
           </Text>
-        </Animated.View>
-      </View>
+        </View>
+      </Animated.View>
     </GestureDetector>
   );
 });
@@ -304,8 +519,12 @@ export const TextLivePreview = React.memo(function TextLivePreviewImpl({
   animationTriggerKey,
   onSelectTextClip,
   onDragSelectedPosition,
+  onTransformTextClip,
 }: TextLivePreviewProps) {
   const { width, height } = useWindowDimensions();
+  const [snapGuides, setSnapGuides] = useState<CanvasSnapGuides>(
+    EMPTY_CANVAS_SNAP_GUIDES,
+  );
   const maxW = width - spacing.lg * 2;
   const maxH = Math.min(height * 0.34, 270);
   const ratio = getRatioMultiplier(aspectRatio);
@@ -358,14 +577,37 @@ export const TextLivePreview = React.memo(function TextLivePreviewImpl({
             canvasW={roundedW}
             canvasH={roundedH}
             animationTriggerKey={animationTriggerKey}
-            onSelect={() => onSelectTextClip(clip.id)}
+            onSelectClip={onSelectTextClip}
             onDragPosition={onDragSelectedPosition}
+            onTransformClip={onTransformTextClip}
+            onSnapGuidesChange={setSnapGuides}
           />
         ))}
+
+        {snapGuides.isDragging ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.safeZoneFrame,
+              {
+                left: Math.round(roundedW * SAFE_ZONE_INSET_RATIO),
+                right: Math.round(roundedW * SAFE_ZONE_INSET_RATIO),
+                top: Math.round(roundedH * SAFE_ZONE_INSET_RATIO),
+                bottom: Math.round(roundedH * SAFE_ZONE_INSET_RATIO),
+              },
+            ]}
+          />
+        ) : null}
+        {snapGuides.centerX ? (
+          <View pointerEvents="none" style={styles.snapGuideVertical} />
+        ) : null}
+        {snapGuides.centerY ? (
+          <View pointerEvents="none" style={styles.snapGuideHorizontal} />
+        ) : null}
       </View>
 
       <Text style={styles.dragHint}>
-        Drag text directly on the preview or adjust controls below
+        Drag, pinch to resize, or rotate (360°) directly on the preview
       </Text>
     </View>
   );
@@ -414,7 +656,7 @@ const styles = StyleSheet.create({
   overlayBoxSelected: {
     borderWidth: 1.5,
     borderStyle: 'dashed',
-    borderColor: colors.accent,
+    borderColor: colors.ochre,
   },
   liveText: {
     textShadowOffset: { width: 0, height: 1 },
@@ -433,6 +675,29 @@ const styles = StyleSheet.create({
   },
   defaultShadow: {
     textShadowRadius: 3,
+  },
+  safeZoneFrame: {
+    position: 'absolute',
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(128, 213, 203, 0.55)',
+    borderRadius: radii.xs,
+  },
+  snapGuideVertical: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 1.5,
+    backgroundColor: colors.ochre,
+    opacity: 0.9,
+  },
+  snapGuideHorizontal: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 1.5,
+    backgroundColor: colors.ochre,
+    opacity: 0.9,
   },
   dragHint: {
     ...typography.caption,

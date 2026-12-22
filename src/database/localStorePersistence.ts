@@ -111,10 +111,16 @@ export function initializeStorePersistence(
   let isHydrated = false;
   let dirtyProjectsBeforeHydration = false;
   let dirtySettingsBeforeHydration = false;
+  let dirtyProfileBeforeHydration = false;
+  let dirtyPrefsBeforeHydration = false;
+  let dirtyHistoryBeforeHydration = false;
 
   const initialState = store.getState();
   let lastProjectsRef = initialState.projects.items;
   let lastSettingsRef = initialState.settings;
+  const initialProfileRef = initialState.settings.profile;
+  const initialPrefsRef = initialState.settings.preferences;
+  const initialHistoryRef = initialState.settings.downloadHistory;
   let pendingProjectsSnapshot: Project[] | null = null;
   let projectsTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -149,25 +155,30 @@ export function initializeStorePersistence(
 
       if (persistedSettings && typeof persistedSettings === 'object') {
         if (dirtySettingsBeforeHydration) {
-          // User already changed settings before disk load completed: merge disk
-          // values underneath the fresher in-session settings so nothing resets.
+          // User already changed part of settings before disk load completed:
+          // only keep the specific sub-slices actually modified in-session so
+          // untouched default values never overwrite saved disk profile/prefs.
           const currentSettings = store.getState().settings;
           const mergedSettings: Partial<SettingsState> = {
             hasCompletedOnboarding:
               currentSettings.hasCompletedOnboarding ||
               Boolean(persistedSettings.hasCompletedOnboarding),
-            profile: {
-              ...persistedSettings.profile,
-              ...currentSettings.profile,
-            },
-            preferences: {
-              ...persistedSettings.preferences,
-              ...currentSettings.preferences,
-            },
-            downloadHistory:
-              currentSettings.downloadHistory.length > 0
-                ? currentSettings.downloadHistory
-                : persistedSettings.downloadHistory ?? [],
+            profile: dirtyProfileBeforeHydration
+              ? {
+                  ...persistedSettings.profile,
+                  ...currentSettings.profile,
+                }
+              : persistedSettings.profile ?? currentSettings.profile,
+            preferences: dirtyPrefsBeforeHydration
+              ? {
+                  ...persistedSettings.preferences,
+                  ...currentSettings.preferences,
+                }
+              : persistedSettings.preferences ?? currentSettings.preferences,
+            downloadHistory: dirtyHistoryBeforeHydration
+              ? currentSettings.downloadHistory
+              : persistedSettings.downloadHistory ??
+                currentSettings.downloadHistory,
           };
           store.dispatch(hydrateSettings(mergedSettings));
         } else {
@@ -211,6 +222,15 @@ export function initializeStorePersistence(
     if (!isHydrated) {
       if (state.settings !== lastSettingsRef) {
         dirtySettingsBeforeHydration = true;
+        if (state.settings.profile !== initialProfileRef) {
+          dirtyProfileBeforeHydration = true;
+        }
+        if (state.settings.preferences !== initialPrefsRef) {
+          dirtyPrefsBeforeHydration = true;
+        }
+        if (state.settings.downloadHistory !== initialHistoryRef) {
+          dirtyHistoryBeforeHydration = true;
+        }
         lastSettingsRef = state.settings;
       }
       if (state.projects.items !== lastProjectsRef) {

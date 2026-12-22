@@ -52,6 +52,7 @@ class CliporaPreviewView(context: Context) : FrameLayout(context) {
 
   private var exoPlayer: ExoPlayer? = null
   private var loudnessEnhancer: LoudnessEnhancer? = null
+  private var loudnessEnhancerSessionId: Int = C.AUDIO_SESSION_ID_UNSET
   private var currentUri: String? = null
   @Volatile private var isPaused: Boolean = true
   private var isActive: Boolean = true
@@ -339,9 +340,15 @@ class CliporaPreviewView(context: Context) : FrameLayout(context) {
     player.volume = baseVol
     if (currentVolume > 1.01f && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
       try {
+        if (loudnessEnhancer != null && loudnessEnhancerSessionId != audioSessionId) {
+          releaseLoudnessEnhancer()
+        }
         val enhancer =
             loudnessEnhancer
-                ?: LoudnessEnhancer(audioSessionId).also { loudnessEnhancer = it }
+                ?: LoudnessEnhancer(audioSessionId).also {
+                  loudnessEnhancer = it
+                  loudnessEnhancerSessionId = audioSessionId
+                }
         // Gain in millibels: 2000 * log10(gain) -> 1.5x ≈ +352 mB
         val gainMb = (2000.0 * log10(currentVolume.toDouble())).toInt().coerceIn(0, 600)
         enhancer.setTargetGain(gainMb)
@@ -368,6 +375,7 @@ class CliporaPreviewView(context: Context) : FrameLayout(context) {
       // Ignore cleanup errors
     }
     loudnessEnhancer = null
+    loudnessEnhancerSessionId = C.AUDIO_SESSION_ID_UNSET
   }
 
   fun setPlaybackSpeed(speed: Float) {

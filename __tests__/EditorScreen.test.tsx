@@ -9,6 +9,7 @@ import {
   addTextOverlay,
   createProjectFromMedia,
   projectsReducer,
+  updateClipTransform,
 } from '../src/store/slices/projectsSlice';
 import { useEditorUiStore } from '../src/store/useEditorUiStore';
 
@@ -837,6 +838,108 @@ describe('Clipora Editor Workspace', () => {
     expect(
       root.findByProps({ testID: 'timeline-rail-video-locked' }),
     ).toBeDefined();
+
+    await ReactTestRenderer.act(() => {
+      tree?.unmount();
+    });
+  });
+
+  it('renders interactive on-canvas overlays with atomic transform updates and 1-tap canvas deletion', async () => {
+    const store = configureStore({
+      reducer: { projects: projectsReducer },
+    });
+
+    const created = store.dispatch(
+      createProjectFromMedia({
+        name: 'Canvas Gesture Test',
+        mediaItems: [
+          {
+            uri: 'content://media/external/video/media/501',
+            displayName: 'canvas_shot.mp4',
+            mediaType: 'video',
+            durationMs: 8000,
+            width: 1080,
+            height: 1920,
+          },
+        ],
+      }),
+    );
+
+    const projectId = created.payload.id;
+    store.dispatch(
+      addTextOverlay({
+        projectId,
+        content: 'Drag Me',
+        startMs: 0,
+        durationMs: 4000,
+      }),
+    );
+    const textClipId = store
+      .getState()
+      .projects.items[0]!.timeline.tracks.find(t => t.type === 'text')!
+      .clips[0]!.id;
+
+    // Atomic transform commit updates position, scale, and rotation in one action
+    store.dispatch(
+      updateClipTransform({
+        projectId,
+        clipId: textClipId,
+        position: { x: 0.12, y: -0.18 },
+        scale: 1.35,
+        rotationDeg: 15,
+      }),
+    );
+    const transformed = store
+      .getState()
+      .projects.items[0]!.timeline.tracks.find(t => t.type === 'text')!
+      .clips[0]!;
+    expect(transformed.transform.position).toEqual({ x: 0.12, y: -0.18 });
+    expect(transformed.transform.scale).toBe(1.35);
+    expect(transformed.transform.rotationDeg).toBe(15);
+
+    const navigation = { navigate: jest.fn(), goBack: jest.fn() } as never;
+    const route = {
+      key: 'Editor-Canvas-1',
+      name: 'Editor',
+      params: { projectId },
+    } as never;
+
+    let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+    await ReactTestRenderer.act(() => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <EditorScreen navigation={navigation} route={route} />
+        </Provider>,
+      );
+    });
+    const root = tree!.root;
+
+    expect(
+      root.findByProps({ testID: `canvas-overlay-${textClipId}` }),
+    ).toBeDefined();
+
+    // Selecting text overlay reveals the on-canvas delete corner button
+    await ReactTestRenderer.act(() => {
+      root
+        .findByProps({ testID: `timeline-clip-${textClipId}` })
+        .props.onPress();
+    });
+    expect(
+      root.findByProps({ testID: `canvas-overlay-delete-${textClipId}` }),
+    ).toBeDefined();
+
+    // 1-tap on-canvas delete removes the overlay cleanly
+    await ReactTestRenderer.act(() => {
+      root
+        .findByProps({ testID: `canvas-overlay-delete-${textClipId}` })
+        .props.onPress();
+    });
+    expect(
+      store
+        .getState()
+        .projects.items[0]!.timeline.tracks.find(t => t.type === 'text')!
+        .clips,
+    ).toHaveLength(0);
 
     await ReactTestRenderer.act(() => {
       tree?.unmount();

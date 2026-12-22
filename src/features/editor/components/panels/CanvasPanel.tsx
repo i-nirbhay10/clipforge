@@ -120,8 +120,13 @@ export const CanvasPanel = React.memo(function CanvasPanelImpl({
 
       {tab === 'ratio' ? (
         <View style={panelStyles.stack}>
-          {/* Proportional Aspect-Ratio Diagram Cards */}
-          <View style={styles.ratioRow}>
+          <View style={panelStyles.sectionGroup}>
+            <View style={panelStyles.sectionEyebrowRow}>
+              <Text style={panelStyles.sectionEyebrow}>Output Frame</Text>
+              <Text style={panelStyles.sectionHint}>Social &amp; widescreen</Text>
+            </View>
+            {/* Proportional Aspect-Ratio Diagram Cards */}
+            <View style={styles.ratioRow}>
             {ASPECT_OPTIONS.map(opt => {
               const active = aspectRatio === opt.preset;
               return (
@@ -160,6 +165,7 @@ export const CanvasPanel = React.memo(function CanvasPanelImpl({
               );
             })}
           </View>
+          </View>
 
           <View style={styles.fpsRow}>
             <View style={panelStyles.sectionTitleRow}>
@@ -194,10 +200,15 @@ export const CanvasPanel = React.memo(function CanvasPanelImpl({
       ) : null}
 
       {tab === 'color' ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={panelStyles.horizontalRow}>
+        <View style={panelStyles.sectionGroup}>
+          <View style={panelStyles.sectionEyebrowRow}>
+            <Text style={panelStyles.sectionEyebrow}>Solid Backdrop</Text>
+            <Text style={panelStyles.sectionHint}>Fills letterbox edges</Text>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={panelStyles.horizontalRow}>
           {BG_SOLID_SWATCHES.map(item => {
             const active =
               canvasBackground.mode === 'solid' &&
@@ -239,13 +250,19 @@ export const CanvasPanel = React.memo(function CanvasPanelImpl({
             );
           })}
         </ScrollView>
+        </View>
       ) : null}
 
       {tab === 'gradient' ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={panelStyles.horizontalRow}>
+        <View style={panelStyles.sectionGroup}>
+          <View style={panelStyles.sectionEyebrowRow}>
+            <Text style={panelStyles.sectionEyebrow}>Gradient Backdrop</Text>
+            <Text style={panelStyles.sectionHint}>Soft tonal framing</Text>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={panelStyles.horizontalRow}>
           {BG_GRADIENTS.map(item => {
             const active =
               canvasBackground.mode === 'gradient' &&
@@ -283,12 +300,18 @@ export const CanvasPanel = React.memo(function CanvasPanelImpl({
             );
           })}
         </ScrollView>
+        </View>
       ) : null}
 
       {tab === 'blur' ? (
         <View style={panelStyles.stack}>
-          {/* Visual Blurred Backdrop Preview Cards */}
-          <View style={styles.ratioRow}>
+          <View style={panelStyles.sectionGroup}>
+            <View style={panelStyles.sectionEyebrowRow}>
+              <Text style={panelStyles.sectionEyebrow}>Blurred Video Fill</Text>
+              <Text style={panelStyles.sectionHint}>Soft ambient edges</Text>
+            </View>
+            {/* Visual Blurred Backdrop Preview Cards */}
+            <View style={styles.ratioRow}>
             {BLUR_LEVELS.map(level => {
               const currentBlur =
                 canvasBackground.mode === 'blur'
@@ -330,28 +353,31 @@ export const CanvasPanel = React.memo(function CanvasPanelImpl({
               );
             })}
           </View>
+          </View>
 
-          <StudioSlider
-            testID="canvas-bg-blur-slider"
-            label="Blur Intensity"
-            icon="wand"
-            value={
-              canvasBackground.mode === 'blur'
-                ? canvasBackground.blurAmount
-                : 0
-            }
-            min={0}
-            max={1}
-            step={0.05}
-            formatValue={v => `${Math.round(v * 100)}%`}
-            onChange={blurAmount =>
-              onChangeCanvasBackground({
-                ...canvasBackground,
-                mode: blurAmount > 0 ? 'blur' : 'solid',
-                blurAmount,
-              })
-            }
-          />
+          <View style={panelStyles.sectionCard}>
+            <StudioSlider
+              testID="canvas-bg-blur-slider"
+              label="Blur Strength"
+              icon="wand"
+              value={
+                canvasBackground.mode === 'blur'
+                  ? canvasBackground.blurAmount
+                  : 0
+              }
+              min={0}
+              max={1}
+              step={0.05}
+              formatValue={v => `${Math.round(v * 100)}%`}
+              onChange={blurAmount =>
+                onChangeCanvasBackground({
+                  ...canvasBackground,
+                  mode: blurAmount > 0 ? 'blur' : 'solid',
+                  blurAmount,
+                })
+              }
+            />
+          </View>
         </View>
       ) : null}
     </View>

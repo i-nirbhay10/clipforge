@@ -38,6 +38,7 @@ import { TimelineClip, TimelineTrack, TrackType } from '../../../types';
 import {
   formatDuration,
   formatTimecode,
+  triggerHapticImpact,
   triggerHapticSelection,
   triggerHapticTick,
 } from '../../../utils';
@@ -92,6 +93,7 @@ interface EditorTimelineProps {
   onSetZoom?: (nextZoom: number) => void;
   onPressAspectRatio?: () => void;
   onQuickSplit?: () => void;
+  onDeleteAudioClip?: (clipId: string) => void;
   onInlineTrimClip?: (
     clipId: string,
     edge: 'start' | 'end',
@@ -136,6 +138,7 @@ function EditorTimelineBase({
   onSetZoom,
   onPressAspectRatio,
   onQuickSplit,
+  onDeleteAudioClip,
   onInlineTrimClip,
   onRepositionClip,
   onReorderVideoClip,
@@ -829,13 +832,21 @@ function EditorTimelineBase({
     halfViewport + (Math.max(0, totalDurationMs) / 1000) * pixelsPerSecond,
   );
 
-  // Build shared cross-track snap anchors (0ms, playhead, and every clip's start/end across all tracks)
+  // Build shared cross-track snap anchors (0ms, playhead, clip edges, and detected audio beat markers)
   const snapTargetsByClipId = useMemo(() => {
     const allClips = tracks.flatMap(t => t.clips);
+    const beatAnchors: number[] = [];
+    for (const clip of allClips) {
+      if (clip.type === 'audio' && clip.beatMarkersMs?.length) {
+        for (const offsetMs of clip.beatMarkersMs) {
+          beatAnchors.push(Math.round(clip.timelineStartMs + offsetMs));
+        }
+      }
+    }
     const map: Record<string, number[]> = {};
     const currentPlayhead = Math.round(playheadMsRef.current);
     for (const targetClip of allClips) {
-      const set = new Set<number>([0, currentPlayhead]);
+      const set = new Set<number>([0, currentPlayhead, ...beatAnchors]);
       for (const other of allClips) {
         if (other.id === targetClip.id) {
           continue;
@@ -1234,37 +1245,29 @@ function EditorTimelineBase({
                 ) : null}
               </Pressable>
               {displayAudioTracks.map((aTrack, audioIdx) => {
+                const laneClips = aTrack?.clips ?? [];
+                const hasLaneClips = laneClips.length > 0;
                 const isSelectedLane =
                   selectedTrackType === 'audio' &&
                   (aTrack
-                    ? aTrack.clips.some(c => c.id === selectedClipId)
+                    ? laneClips.some(c => c.id === selectedClipId)
                     : audioIdx === 0);
+                const targetDeleteClip =
+                  laneClips.find(c => c.id === selectedClipId) ??
+                  laneClips[laneClips.length - 1] ??
+                  null;
+                const canDeleteLaneClip = Boolean(
+                  targetDeleteClip && onDeleteAudioClip && !aTrack?.isLocked,
+                );
+
                 return (
-                  <Pressable
+                  <View
                     key={aTrack?.id ?? `audio-rail-${audioIdx}`}
-                    testID={
-                      audioIdx === 0
-                        ? 'timeline-rail-audio'
-                        : `timeline-rail-audio-${audioIdx}`
-                    }
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      aTrack ? `${aTrack.name} track` : 'Audio waveform track'
-                    }
-                    accessibilityState={{ selected: isSelectedLane }}
-                    onPress={() => {
-                      const first = aTrack?.clips[0] ?? addedAudioClips[0];
-                      if (first) {
-                        onSelectClip(first.id);
-                      } else {
-                        onAddAudioTrack();
-                      }
-                    }}
-                    style={({ pressed }) => [
+                    style={[
                       styles.railCell,
                       styles.railAudio,
+                      canDeleteLaneClip && styles.railAudioColumn,
                       isSelectedLane && styles.railCellSelectedAudio,
-                      pressed && styles.railCellPressed,
                     ]}>
                     <View
                       style={[
@@ -1273,14 +1276,38 @@ function EditorTimelineBase({
                         isSelectedLane && styles.railAccentActive,
                       ]}
                     />
-                    <View style={styles.railIconStack}>
+                    <Pressable
+                      testID={
+                        audioIdx === 0
+                          ? 'timeline-rail-audio'
+                          : `timeline-rail-audio-${audioIdx}`
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        aTrack ? `${aTrack.name} track` : 'Audio waveform track'
+                      }
+                      accessibilityState={{ selected: isSelectedLane }}
+                      onPress={() => {
+                        const first = laneClips[0] ?? addedAudioClips[0];
+                        if (first) {
+                          onSelectClip(first.id);
+                        } else {
+                          onAddAudioTrack();
+                        }
+                      }}
+                      style={({ pressed }) => [
+                        canDeleteLaneClip
+                          ? styles.railAudioTopBtn
+                          : styles.railAudioFullBtn,
+                        pressed && styles.railCellPressed,
+                      ]}>
                       <AppIcon
                         name="audio"
-                        size={12}
+                        size={canDeleteLaneClip ? 10 : 12}
                         color={
                           isSelectedLane
                             ? colors.ochre
-                            : (aTrack?.clips.length ?? 0) > 0
+                            : hasLaneClips
                               ? colors.tertiary
                               : colors.textSecondary
                         }
@@ -1292,7 +1319,30 @@ function EditorTimelineBase({
                         ]}>
                         A{audioIdx + 1}
                       </Text>
-                    </View>
+                    </Pressable>
+
+                    {canDeleteLaneClip && targetDeleteClip ? (
+                      <Pressable
+                        testID={
+                          audioIdx === 0
+                            ? 'timeline-audio-delete'
+                            : `timeline-audio-delete-${audioIdx}`
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${targetDeleteClip.displayName}`}
+                        hitSlop={4}
+                        onPress={() => {
+                          triggerHapticImpact();
+                          onDeleteAudioClip?.(targetDeleteClip.id);
+                        }}
+                        style={({ pressed }) => [
+                          styles.audioDeleteRailBtn,
+                          pressed && styles.btnPressed,
+                        ]}>
+                        <AppIcon name="trash" size={9.5} color={colors.danger} />
+                      </Pressable>
+                    ) : null}
+
                     {aTrack?.isLocked ? (
                       <View
                         testID={`timeline-rail-audio-locked-${audioIdx}`}
@@ -1301,7 +1351,7 @@ function EditorTimelineBase({
                         <AppIcon name="lock" size={8} color={colors.ochre} />
                       </View>
                     ) : null}
-                  </Pressable>
+                  </View>
                 );
               })}
               <Pressable
@@ -2085,6 +2135,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.borderSubtle,
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   laneAudioActive: {
     backgroundColor: 'rgba(217, 119, 6, 0.08)',
@@ -2346,6 +2397,36 @@ const styles = StyleSheet.create({
   videoAudioToggleBtnMuted: {
     backgroundColor: colors.dangerSoft,
     borderColor: colors.dangerBorder,
+  },
+  railAudioColumn: {
+    flexDirection: 'column',
+    justifyContent: 'space-evenly',
+    paddingVertical: 1.5,
+  },
+  railAudioTopBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    paddingHorizontal: 3,
+    height: 15,
+    borderRadius: 4,
+  },
+  railAudioFullBtn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 1,
+  },
+  audioDeleteRailBtn: {
+    width: 26,
+    height: 15,
+    borderRadius: 4.5,
+    backgroundColor: colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: colors.dangerBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   railLockBadge: {
     position: 'absolute',

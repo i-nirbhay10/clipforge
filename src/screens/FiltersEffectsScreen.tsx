@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppButton, AppIcon } from '../components';
@@ -19,6 +19,7 @@ import {
   redoTimeline,
   setClipVisualTreatment,
   undoTimeline,
+  updateClipColorGrading,
 } from '../store/slices/projectsSlice';
 import { colors, radii, shadows, spacing, typography } from '../theme';
 import { triggerHapticSelection } from '../utils';
@@ -77,11 +78,41 @@ export function FiltersEffectsScreen({ navigation, route }: Props) {
   const [effectIntensity, setEffectIntensity] = useState<number>(
     existingEffect?.intensity ?? 0.8,
   );
-  const [exposure, setExposure] = useState<number>(0.6);
-  const [warmth, setWarmth] = useState<number>(0.65);
-  const [contrast, setContrast] = useState<number>(0.55);
+  // Map clip.colorGrading [-1, 1] <-> slider [0, 1] with neutral 0.5 = 0.0
+  const [exposure, setExposure] = useState<number>(
+    ((targetClip?.colorGrading?.exposure ?? 0) + 1) / 2,
+  );
+  const [warmth, setWarmth] = useState<number>(
+    ((targetClip?.colorGrading?.warmth ?? 0) + 1) / 2,
+  );
+  const [contrast, setContrast] = useState<number>(
+    ((targetClip?.colorGrading?.contrast ?? 0) + 1) / 2,
+  );
   const [applyToAllClips, setApplyToAllClips] = useState<boolean>(false);
   const [compareMode, setCompareMode] = useState<CompareMode>('after');
+
+  // Keep local controls synced whenever Undo/Redo updates the underlying clip
+  useEffect(() => {
+    setSelectedFilterId(existingFilter?.type.replace('filter:', '') ?? 'none');
+    setFilterIntensity(existingFilter?.intensity ?? 0.85);
+  }, [existingFilter?.intensity, existingFilter?.type]);
+
+  useEffect(() => {
+    setSelectedEffectId(
+      (existingEffect?.type.replace('effect:', '') as VisualEffectId) ?? 'none',
+    );
+    setEffectIntensity(existingEffect?.intensity ?? 0.8);
+  }, [existingEffect?.intensity, existingEffect?.type]);
+
+  useEffect(() => {
+    setExposure(((targetClip?.colorGrading?.exposure ?? 0) + 1) / 2);
+    setWarmth(((targetClip?.colorGrading?.warmth ?? 0) + 1) / 2);
+    setContrast(((targetClip?.colorGrading?.contrast ?? 0) + 1) / 2);
+  }, [
+    targetClip?.colorGrading?.contrast,
+    targetClip?.colorGrading?.exposure,
+    targetClip?.colorGrading?.warmth,
+  ]);
 
   const visibleFilters = useMemo(() => {
     if (selectedCategory === 'All') {
@@ -149,6 +180,22 @@ export function FiltersEffectsScreen({ navigation, route }: Props) {
     );
   };
 
+  const commitColorGrading = (
+    nextPatch: { exposure?: number; warmth?: number; contrast?: number },
+    nextApplyAll: boolean = applyToAllClips,
+  ) => {
+    const targets = nextApplyAll ? videoClips : [targetClip];
+    for (const clip of targets) {
+      dispatch(
+        updateClipColorGrading({
+          projectId: project.id,
+          clipId: clip.id,
+          patch: nextPatch,
+        }),
+      );
+    }
+  };
+
   const handleToggleApplyAll = () => {
     triggerHapticSelection();
     const nextApplyAll = !applyToAllClips;
@@ -156,6 +203,14 @@ export function FiltersEffectsScreen({ navigation, route }: Props) {
     if (nextApplyAll) {
       commitFilter(selectedFilterId, filterIntensity, true);
       commitEffect(selectedEffectId, effectIntensity, true);
+      commitColorGrading(
+        {
+          exposure: Number(((exposure - 0.5) * 2).toFixed(2)),
+          warmth: Number(((warmth - 0.5) * 2).toFixed(2)),
+          contrast: Number(((contrast - 0.5) * 2).toFixed(2)),
+        },
+        true,
+      );
     }
   };
 
@@ -397,6 +452,12 @@ export function FiltersEffectsScreen({ navigation, route }: Props) {
             compact
             hideStepButtons
             onChange={setExposure}
+            onChangeEnd={finalVal => {
+              setExposure(finalVal);
+              commitColorGrading({
+                exposure: Number(((finalVal - 0.5) * 2).toFixed(2)),
+              });
+            }}
           />
 
           <IntensitySlider
@@ -407,6 +468,12 @@ export function FiltersEffectsScreen({ navigation, route }: Props) {
             compact
             hideStepButtons
             onChange={setWarmth}
+            onChangeEnd={finalVal => {
+              setWarmth(finalVal);
+              commitColorGrading({
+                warmth: Number(((finalVal - 0.5) * 2).toFixed(2)),
+              });
+            }}
           />
 
           <IntensitySlider
@@ -417,6 +484,12 @@ export function FiltersEffectsScreen({ navigation, route }: Props) {
             compact
             hideStepButtons
             onChange={setContrast}
+            onChangeEnd={finalVal => {
+              setContrast(finalVal);
+              commitColorGrading({
+                contrast: Number(((finalVal - 0.5) * 2).toFixed(2)),
+              });
+            }}
           />
         </View>
       </ScrollView>

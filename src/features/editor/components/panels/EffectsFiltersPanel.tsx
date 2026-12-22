@@ -161,10 +161,15 @@ export const EffectsFiltersPanel = React.memo(function EffectsFiltersPanelImpl({
           </View>
 
           {!showGrading ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={panelStyles.horizontalRow}>
+            <View style={panelStyles.sectionGroup}>
+              <View style={panelStyles.sectionEyebrowRow}>
+                <Text style={panelStyles.sectionEyebrow}>Look Presets</Text>
+                <Text style={panelStyles.sectionHint}>Live preview grade</Text>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={panelStyles.horizontalRow}>
               {CINEMATIC_FILTERS.map(item => {
                 const active = activeFilterId === item.id;
                 return (
@@ -216,6 +221,7 @@ export const EffectsFiltersPanel = React.memo(function EffectsFiltersPanelImpl({
                 );
               })}
             </ScrollView>
+            </View>
           ) : (
             <View style={panelStyles.sectionCard}>
               <StudioSlider
@@ -270,10 +276,15 @@ export const EffectsFiltersPanel = React.memo(function EffectsFiltersPanelImpl({
           )}
         </>
       ) : (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={panelStyles.horizontalRow}>
+        <View style={panelStyles.sectionGroup}>
+          <View style={panelStyles.sectionEyebrowRow}>
+            <Text style={panelStyles.sectionEyebrow}>Overlay Effects</Text>
+            <Text style={panelStyles.sectionHint}>Select one active look</Text>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={panelStyles.horizontalRow}>
           {VISUAL_EFFECTS.map(item => {
             const active = activeEffectId === item.id;
             return (
@@ -348,6 +359,7 @@ export const EffectsFiltersPanel = React.memo(function EffectsFiltersPanelImpl({
             );
           })}
         </ScrollView>
+        </View>
       )}
 
       <Pressable
@@ -365,8 +377,8 @@ export const EffectsFiltersPanel = React.memo(function EffectsFiltersPanelImpl({
           />
           <Text style={panelStyles.studioLinkText}>
             {mode === 'filters'
-              ? 'Full Filters Studio (Before / After)'
-              : 'Full Visual Effects Studio'}
+              ? 'Compare Before / After in Studio'
+              : 'Customize Intensity & Apply to All'}
           </Text>
         </View>
         <AppIcon

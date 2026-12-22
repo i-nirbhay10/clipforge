@@ -52,16 +52,21 @@ export const TransitionsPanel = React.memo(function TransitionsPanelImpl({
             <Text style={panelStyles.sectionTitle}>Add a Second Clip</Text>
           </View>
           <Text style={panelStyles.helperText}>
-            Split your clip or add another video clip to preview and apply Fade,
-            Slide, Zoom, or 3D scene transitions.
+            Split this clip or import another video to unlock transitions between
+            adjacent cuts.
           </Text>
         </View>
       ) : (
         <>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={panelStyles.horizontalRow}>
+          <View style={panelStyles.sectionGroup}>
+            <View style={panelStyles.sectionEyebrowRow}>
+              <Text style={panelStyles.sectionEyebrow}>Cut Style</Text>
+              <Text style={panelStyles.sectionHint}>Applied to incoming cut</Text>
+            </View>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={panelStyles.horizontalRow}>
             {INLINE_TRANSITIONS.map(item => {
               const active = activeType === item.id;
               return (
@@ -89,25 +94,28 @@ export const TransitionsPanel = React.memo(function TransitionsPanelImpl({
               );
             })}
           </ScrollView>
+          </View>
 
-          <StudioSlider
-            testID="quick-transition-duration"
-            label="Duration"
-            icon="transition"
-            value={durationMs / 1000}
-            min={0.2}
-            max={2.0}
-            step={0.1}
-            disabled={activeType === 'none'}
-            formatValue={v => `${v.toFixed(1)}s`}
-            onChange={sec =>
-              onApplyTransition(
-                targetClip.id,
-                activeType,
-                Math.round(sec * 1000),
-              )
-            }
-          />
+          <View style={panelStyles.sectionCard}>
+            <StudioSlider
+              testID="quick-transition-duration"
+              label="Blend Duration"
+              icon="transition"
+              value={durationMs / 1000}
+              min={0.2}
+              max={2.0}
+              step={0.1}
+              disabled={activeType === 'none'}
+              formatValue={v => `${v.toFixed(1)}s`}
+              onChange={sec =>
+                onApplyTransition(
+                  targetClip.id,
+                  activeType,
+                  Math.round(sec * 1000),
+                )
+              }
+            />
+          </View>
         </>
       )}
 
@@ -125,7 +133,7 @@ export const TransitionsPanel = React.memo(function TransitionsPanelImpl({
             color={colors.onSecondaryContainer}
           />
           <Text style={panelStyles.studioLinkText}>
-            Open Full Transitions Studio &amp; Seam Preview
+            Preview All Cuts &amp; Apply Across Timeline
           </Text>
         </View>
         <AppIcon

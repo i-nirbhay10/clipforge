@@ -77,6 +77,8 @@ class CliporaAudioModule(
       val uri: String,
       val player: ExoPlayer,
       var enhancer: LoudnessEnhancer? = null,
+      var enhancerSessionId: Int = C.AUDIO_SESSION_ID_UNSET,
+      var targetVolume: Float = 1f,
       var failed: Boolean = false,
   )
 
@@ -524,9 +526,19 @@ class CliporaAudioModule(
           }
 
           val player = ExoPlayer.Builder(reactContext).build()
-          val created = LayerChannel(clipId = clipId, uri = uri, player = player)
+          val created =
+              LayerChannel(
+                  clipId = clipId,
+                  uri = uri,
+                  player = player,
+                  targetVolume = vol,
+              )
           player.addListener(
               object : Player.Listener {
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                  applyChannelVolume(created, created.targetVolume)
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                   created.failed = true
                   player.playWhenReady = false
@@ -588,13 +600,26 @@ class CliporaAudioModule(
   }
 
   private fun applyChannelVolume(channel: LayerChannel, volume: Float) {
+    channel.targetVolume = volume
     val baseVol = volume.coerceIn(0f, 1f)
     channel.player.volume = baseVol
     val sessionId = channel.player.audioSessionId
     if (volume > 1.01f && sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
       try {
+        if (channel.enhancer != null && channel.enhancerSessionId != sessionId) {
+          try {
+            channel.enhancer?.enabled = false
+            channel.enhancer?.release()
+          } catch (_: Exception) {}
+          channel.enhancer = null
+          channel.enhancerSessionId = C.AUDIO_SESSION_ID_UNSET
+        }
         val enhancer =
-            channel.enhancer ?: LoudnessEnhancer(sessionId).also { channel.enhancer = it }
+            channel.enhancer
+                ?: LoudnessEnhancer(sessionId).also {
+                  channel.enhancer = it
+                  channel.enhancerSessionId = sessionId
+                }
         val gainMb = (2000.0 * log10(volume.toDouble())).toInt().coerceIn(0, 600)
         enhancer.setTargetGain(gainMb)
         enhancer.enabled = true
@@ -603,6 +628,7 @@ class CliporaAudioModule(
           channel.enhancer?.release()
         } catch (_: Exception) {}
         channel.enhancer = null
+        channel.enhancerSessionId = C.AUDIO_SESSION_ID_UNSET
       }
     } else {
       try {
@@ -617,6 +643,7 @@ class CliporaAudioModule(
       channel.enhancer?.release()
     } catch (_: Exception) {}
     channel.enhancer = null
+    channel.enhancerSessionId = C.AUDIO_SESSION_ID_UNSET
     try {
       channel.player.playWhenReady = false
       channel.player.stop()
@@ -685,13 +712,50 @@ class CliporaAudioModule(
       }
 
       extractor.selectTrack(audioTrackIdx)
+
+      val rawPeaks = FloatArray(bucketCount) { 0.1f }
+      val stepUs = (durationUs / bucketCount.coerceAtLeast(1)).coerceAtLeast(10_000L)
+
+      // Uncompressed PCM/WAV files ("audio/raw") have no MediaCodec decoder on Android:
+      // sample 16-bit PCM amplitudes directly from MediaExtractor.
+      if (mime.equals(MediaFormat.MIMETYPE_AUDIO_RAW, ignoreCase = true)) {
+        val pcmBuf = java.nio.ByteBuffer.allocate(8192).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (b in 0 until bucketCount) {
+          val targetUs = (b * stepUs).coerceIn(0L, durationUs - 1L)
+          extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+          var sumSquares = 0.0
+          var sampleTotal = 0
+          for (chunk in 0 until 2) {
+            pcmBuf.clear()
+            val bytesRead = extractor.readSampleData(pcmBuf, 0)
+            if (bytesRead <= 0) {
+              break
+            }
+            pcmBuf.limit(bytesRead)
+            val shortBuf = pcmBuf.asShortBuffer()
+            val count = minOf(shortBuf.remaining(), 1024)
+            for (s in 0 until count) {
+              val norm = shortBuf.get(s) / 32768.0
+              sumSquares += norm * norm
+              sampleTotal += 1
+            }
+            extractor.advance()
+          }
+          if (sampleTotal > 0) {
+            rawPeaks[b] = sqrt(sumSquares / sampleTotal).toFloat()
+          }
+        }
+        val maxPeak = rawPeaks.maxOrNull()?.coerceAtLeast(0.05f) ?: 1f
+        return FloatArray(bucketCount) { i ->
+          (0.12f + (rawPeaks[i] / maxPeak) * 0.88f).coerceIn(0.1f, 1.0f)
+        }
+      }
+
       codec = MediaCodec.createDecoderByType(mime)
       codec.configure(format, null, null, 0)
       codec.start()
 
-      val rawPeaks = FloatArray(bucketCount) { 0.1f }
       val bufferInfo = MediaCodec.BufferInfo()
-      val stepUs = (durationUs / bucketCount.coerceAtLeast(1)).coerceAtLeast(10_000L)
 
       for (b in 0 until bucketCount) {
         val targetUs = (b * stepUs).coerceIn(0L, durationUs - 1L)

@@ -112,6 +112,7 @@ export const CONTEXT_ACTIONS_BY_ELEMENT: Record<
   readonly ContextActionSpec[]
 > = {
   video: [
+    { id: 'video-delete', label: 'Delete', icon: 'trash' },
     { id: 'video-trim', label: 'Trim', icon: 'scissors' },
     { id: 'video-split', label: 'Split', icon: 'compare' },
     { id: 'video-crop', label: 'Crop', icon: 'crop' },
@@ -121,9 +122,9 @@ export const CONTEXT_ACTIONS_BY_ELEMENT: Record<
     { id: 'video-transitions', label: 'Transitions', icon: 'transition' },
     { id: 'video-copy', label: 'Copy', icon: 'copy' },
     { id: 'video-paste', label: 'Paste', icon: 'plus' },
-    { id: 'video-delete', label: 'Delete', icon: 'trash' },
   ],
   audio: [
+    { id: 'audio-delete', label: 'Delete', icon: 'trash' },
     { id: 'audio-trim', label: 'Trim', icon: 'scissors' },
     { id: 'audio-split', label: 'Split', icon: 'compare' },
     { id: 'audio-volume', label: 'Volume', icon: 'volume' },
@@ -131,9 +132,9 @@ export const CONTEXT_ACTIONS_BY_ELEMENT: Record<
     { id: 'audio-mute', label: 'Mute', icon: 'volumeMute' },
     { id: 'audio-fx', label: 'Audio FX', icon: 'sparkles' },
     { id: 'audio-copy', label: 'Copy', icon: 'copy' },
-    { id: 'audio-delete', label: 'Delete', icon: 'trash' },
   ],
   text: [
+    { id: 'text-delete', label: 'Delete', icon: 'trash' },
     { id: 'text-font', label: 'Font', icon: 'text' },
     { id: 'text-size', label: 'Size', icon: 'fullscreen' },
     { id: 'text-color', label: 'Color', icon: 'palette' },
@@ -141,16 +142,15 @@ export const CONTEXT_ACTIONS_BY_ELEMENT: Record<
     { id: 'text-style', label: 'Style', icon: 'edit' },
     { id: 'text-animate', label: 'Animate', icon: 'keyframe' },
     { id: 'text-duplicate', label: 'Copy', icon: 'copy' },
-    { id: 'text-delete', label: 'Delete', icon: 'trash' },
   ],
   overlay: [
+    { id: 'overlay-delete', label: 'Delete', icon: 'trash' },
     { id: 'overlay-resize', label: 'Resize', icon: 'fullscreen' },
     { id: 'overlay-rotate', label: 'Rotate', icon: 'rotate' },
     { id: 'overlay-opacity', label: 'Opacity', icon: 'eye' },
     { id: 'overlay-position', label: 'Position', icon: 'pip' },
     { id: 'overlay-animate', label: 'Animate', icon: 'keyframe' },
     { id: 'overlay-duplicate', label: 'Copy', icon: 'copy' },
-    { id: 'overlay-delete', label: 'Delete', icon: 'trash' },
   ],
   fx: [
     { id: 'fx-intensity', label: 'Intensity', icon: 'sliders' },
@@ -183,8 +183,10 @@ interface EditorBottomToolbarProps {
   activeContextAction?: ContextActionId | null;
   isSelectedAudioMuted?: boolean;
   hasCopiedClip?: boolean;
+  hasSelectedClip?: boolean;
   onSelectTool: (tool: EditorToolId) => void;
   onSelectContextAction?: (action: ContextActionId) => void;
+  onPressDeleteSelected?: () => void;
   onPressContextBack?: () => void;
 }
 
@@ -194,8 +196,10 @@ function EditorBottomToolbarBase({
   activeContextAction = null,
   isSelectedAudioMuted = false,
   hasCopiedClip = false,
+  hasSelectedClip = false,
   onSelectTool,
   onSelectContextAction,
+  onPressDeleteSelected,
   onPressContextBack,
 }: EditorBottomToolbarProps) {
   const { width } = useWindowDimensions();
@@ -303,6 +307,7 @@ function EditorBottomToolbarBase({
                     styles.toolButton,
                     { minWidth: itemWidth },
                     isActive && styles.toolButtonActive,
+                    isDangerAction && styles.toolButtonDangerSoft,
                     isMuteActive && styles.toolButtonDanger,
                     pressed && !isActive && styles.toolButtonPressed,
                   ]}>
@@ -324,6 +329,31 @@ function EditorBottomToolbarBase({
 
           {contextActions && showAllStudioTools ? (
             <View style={styles.sectionDivider} />
+          ) : null}
+
+          {/* Front Delete action in All Tools mode when a clip is selected */}
+          {!contextActions && hasSelectedClip && onPressDeleteSelected ? (
+            <Pressable
+              testID="editor-tool-delete"
+              accessibilityRole="button"
+              accessibilityLabel="Delete selected clip"
+              onPress={() => {
+                triggerHapticSelection();
+                onPressDeleteSelected();
+              }}
+              style={({ pressed }) => [
+                styles.toolButton,
+                { minWidth: itemWidth },
+                styles.toolButtonDangerSoft,
+                pressed && styles.toolButtonPressed,
+              ]}>
+              <AppIcon name="trash" size={16} color={colors.danger} />
+              <Text
+                numberOfLines={1}
+                style={[styles.toolLabel, styles.toolLabelDanger]}>
+                Delete
+              </Text>
+            </Pressable>
           ) : null}
 
           {/* Full Studio Workspace Tools */}
@@ -434,6 +464,9 @@ const styles = StyleSheet.create({
   },
   toolButtonDanger: {
     backgroundColor: colors.dangerSoft,
+  },
+  toolButtonDangerSoft: {
+    backgroundColor: 'rgba(186, 26, 26, 0.08)',
   },
   toolButtonPressed: {
     backgroundColor: colors.secondaryBackground,

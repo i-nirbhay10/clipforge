@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppButton, AppIcon } from '../components';
@@ -68,6 +68,45 @@ export function ExportScreen({ navigation, route }: Props) {
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const isMountedRef = useRef(true);
+  const activeRunIdRef = useRef(0);
+  const finalizedRunIdRef = useRef(-1);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      activeRunIdRef.current += 1;
+    };
+  }, []);
+
+  const finalizeExportSuccess = useCallback(
+    (runId: number, result: ExportCompletedResult) => {
+      if (
+        !isMountedRef.current ||
+        runId !== activeRunIdRef.current ||
+        finalizedRunIdRef.current === runId
+      ) {
+        return;
+      }
+      finalizedRunIdRef.current = runId;
+      setProgress(1);
+      setRemainingMs(0);
+      setExportResult(result);
+      dispatch(markProjectExported({ projectId }));
+      dispatch(
+        recordExportHistory({
+          projectName: project?.name ?? 'Untitled Project',
+          resolution,
+          frameRate,
+          fileSizeBytes: result.fileSizeBytes,
+        }),
+      );
+      setPhase('success');
+    },
+    [dispatch, frameRate, project?.name, projectId, resolution],
+  );
+
   useEffect(() => {
     let active = true;
     getDeviceExportCapabilities()
@@ -85,23 +124,25 @@ export function ExportScreen({ navigation, route }: Props) {
   useEffect(() => {
     const unsubscribe = subscribeExportEvents({
       onProgress: event => {
+        if (!isMountedRef.current) {
+          return;
+        }
         setProgress(event.progress);
         setRemainingMs(event.estimatedRemainingMs);
       },
       onCompleted: result => {
-        setProgress(1);
-        setRemainingMs(0);
-        setExportResult(result);
-        dispatch(markProjectExported({ projectId }));
-        setPhase('success');
+        finalizeExportSuccess(activeRunIdRef.current, result);
       },
       onFailed: err => {
+        if (!isMountedRef.current) {
+          return;
+        }
         setErrorMessage(err.message);
         setPhase('error');
       },
     });
     return unsubscribe;
-  }, [dispatch, projectId]);
+  }, [finalizeExportSuccess]);
 
   const resolvedBitrateMbps = useMemo(
     () =>
@@ -129,6 +170,8 @@ export function ExportScreen({ navigation, route }: Props) {
   }
 
   const handleStartExport = async () => {
+    const runId = activeRunIdRef.current + 1;
+    activeRunIdRef.current = runId;
     setErrorMessage(null);
     setQuickShareNote(null);
     setProgress(0);
@@ -143,20 +186,11 @@ export function ExportScreen({ navigation, route }: Props) {
         frameRate,
         bitrateMbps: resolvedBitrateMbps,
       });
-      setProgress(1);
-      setRemainingMs(0);
-      setExportResult(result);
-      dispatch(markProjectExported({ projectId: project.id }));
-      dispatch(
-        recordExportHistory({
-          projectName: project.name,
-          resolution,
-          frameRate,
-          fileSizeBytes: result.fileSizeBytes,
-        }),
-      );
-      setPhase('success');
+      finalizeExportSuccess(runId, result);
     } catch (err) {
+      if (!isMountedRef.current || runId !== activeRunIdRef.current) {
+        return;
+      }
       const message =
         err instanceof Error ? err.message : 'Unable to export video.';
       if (message.toLowerCase().includes('cancelled')) {
@@ -169,7 +203,11 @@ export function ExportScreen({ navigation, route }: Props) {
   };
 
   const handleCancelExport = async () => {
+    activeRunIdRef.current += 1;
     await cancelNativeExport();
+    if (!isMountedRef.current) {
+      return;
+    }
     setProgress(0);
     setPhase('configure');
   };

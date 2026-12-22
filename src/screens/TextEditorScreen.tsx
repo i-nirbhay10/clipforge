@@ -15,6 +15,7 @@ import {
   deleteClip,
   redoTimeline,
   undoTimeline,
+  updateClipTransform,
   updateTextOverlayClip,
 } from '../store/slices/projectsSlice';
 import { useEditorUiStore } from '../store/useEditorUiStore';
@@ -220,6 +221,17 @@ export function TextEditorScreen({ navigation, route }: Props) {
               }),
             );
           }
+        }}
+        onTransformTextClip={(clipId, patch) => {
+          dispatch(
+            updateClipTransform({
+              projectId: project.id,
+              clipId,
+              position: patch.position,
+              scale: patch.scale,
+              rotationDeg: patch.rotationDeg,
+            }),
+          );
         }}
       />
 

@@ -31,6 +31,7 @@ interface AudioPreviewPortionSheetProps {
   playbackPositionMs: number;
   rangeStartMs: number;
   rangeEndMs: number;
+  videoDurationMs?: number;
   onTogglePlay: () => void;
   onChangeRange: (startMs: number, endMs: number) => void;
   onAddSelection: (startMs: number, endMs: number) => void;
@@ -49,6 +50,7 @@ export function AudioPreviewPortionSheet({
   playbackPositionMs,
   rangeStartMs,
   rangeEndMs,
+  videoDurationMs = 0,
   onTogglePlay,
   onChangeRange,
   onAddSelection,
@@ -186,6 +188,8 @@ export function AudioPreviewPortionSheet({
     rangeEndMs - rangeStartMs,
   );
   const canUseHook = track.kind === 'music' && track.hookStartMs > 0;
+  const canFitVideo =
+    videoDurationMs >= MIN_PORTION_MS && safeDuration > videoDurationMs;
 
   return (
     <View style={styles.container} testID="audio-preview-portion-sheet">
@@ -323,7 +327,24 @@ export function AudioPreviewPortionSheet({
               <Text style={styles.presetText}>Hook</Text>
             </Pressable>
           ) : null}
-          {safeDuration > 10_000 ? (
+          {canFitVideo ? (
+            <Pressable
+              testID="audio-portion-fit-video"
+              onPress={() => {
+                triggerHapticSelection();
+                const nextEnd = Math.min(
+                  safeDuration,
+                  rangeStartMs + videoDurationMs,
+                );
+                const nextStart = Math.max(0, nextEnd - videoDurationMs);
+                onChangeRange(nextStart, nextEnd);
+              }}
+              style={styles.presetPill}>
+              <AppIcon name="film" size={10} color={colors.primary} />
+              <Text style={styles.presetText}>Fit Video</Text>
+            </Pressable>
+          ) : null}
+          {safeDuration > 10_000 && !canFitVideo ? (
             <Pressable
               testID="audio-portion-10s"
               onPress={() => {
@@ -352,7 +373,9 @@ export function AudioPreviewPortionSheet({
           ]}>
           <StudioGradient preset="accent" direction="diagonal" />
           <AppIcon name="plus" size={13} color={colors.textOnAccent} />
-          <Text style={styles.addBtnText}>Add Cut</Text>
+          <Text style={styles.addBtnText}>
+            Add {(selectedDurationMs / 1000).toFixed(1)}s
+          </Text>
         </Pressable>
       </View>
     </View>

@@ -85,15 +85,17 @@ export async function getOrGenerateThumbnail(
   }
 }
 
+const MAX_FILMSTRIP_CACHE_ENTRIES = 48;
+
 export async function getOrGenerateFilmstrip(
   uri: string,
   startMs: number,
   endMs: number,
   frameCount: number,
 ): Promise<string[]> {
-  const safeCount = Math.max(1, Math.min(8, Math.round(frameCount)));
-  const qStart = Math.floor(Math.max(0, startMs) / 250) * 250;
-  const qEnd = Math.max(qStart + 250, Math.floor(endMs / 250) * 250);
+  const safeCount = Math.max(1, Math.min(16, Math.round(frameCount)));
+  const qStart = Math.floor(Math.max(0, startMs) / 200) * 200;
+  const qEnd = Math.max(qStart + 200, Math.floor(endMs / 200) * 200);
   const key = `${uri}_${qStart}_${qEnd}_${safeCount}`;
 
   const cached = filmstripMemoryCache.get(key);
@@ -118,6 +120,12 @@ export async function getOrGenerateFilmstrip(
     .then(frames => {
       const valid = Array.isArray(frames) ? frames.filter(Boolean) : [];
       if (valid.length > 0) {
+        if (filmstripMemoryCache.size >= MAX_FILMSTRIP_CACHE_ENTRIES) {
+          const oldestKey = filmstripMemoryCache.keys().next().value;
+          if (oldestKey) {
+            filmstripMemoryCache.delete(oldestKey);
+          }
+        }
         filmstripMemoryCache.set(key, valid);
       }
       return valid;

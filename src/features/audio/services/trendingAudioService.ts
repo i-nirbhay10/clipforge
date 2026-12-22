@@ -6,7 +6,10 @@ import {
   MusicCategory,
   SOUND_EFFECT_ITEMS,
 } from '../data/audioCatalog';
-import { ensureCatalogTrackAudioUri } from './nativeAudioService';
+import {
+  ensureCatalogTrackAudioUri,
+  hasNativeCatalogAudioSynth,
+} from './nativeAudioService';
 
 interface CatalogCacheEntry {
   fetchedAt: number;
@@ -107,6 +110,26 @@ export async function resolvePlayableCatalogTrackUri(
     durationMs: track.durationMs,
     synthStyle: track.synthStyle,
   });
+}
+
+let hasPrefetchedFeaturedAudio = false;
+
+/**
+ * Silently warms the local WAV cache for the top featured trending tracks so
+ * 1-tap previewing and adding music feels instantaneous with zero audio stall.
+ */
+export function prefetchFeaturedCatalogAudio(): void {
+  if (hasPrefetchedFeaturedAudio || !hasNativeCatalogAudioSynth()) {
+    return;
+  }
+  hasPrefetchedFeaturedAudio = true;
+  const featured = getFeaturedTrendingTracks().slice(0, 3);
+  const warm = async () => {
+    for (const track of featured) {
+      await resolvePlayableCatalogTrackUri(track).catch(() => null);
+    }
+  };
+  warm().catch(() => {});
 }
 
 /**

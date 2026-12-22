@@ -22,6 +22,7 @@ import {
   importLocalAudioClipPayload,
   MusicCategory,
   pauseAudioTrackPreview,
+  prefetchFeaturedCatalogAudio,
   queryCatalogTracks,
   requestMicrophonePermission,
   resolveAudioSplitPointMs,
@@ -37,6 +38,7 @@ import { useAppDispatch, useAppSelector } from '../hooks';
 import { RootStackScreenProps } from '../navigation/types';
 import {
   addAudioTrackClip,
+  attachClipMediaSourceUri,
   deleteClip,
   extractAudioFromVideoClip,
   redoTimeline,
@@ -50,7 +52,7 @@ import {
 } from '../store/slices/projectsSlice';
 import { useEditorUiStore } from '../store/useEditorUiStore';
 import { colors, radii, shadows, spacing, typography } from '../theme';
-import { triggerHapticSelection } from '../utils';
+import { generateId, triggerHapticSelection } from '../utils';
 
 type Props = RootStackScreenProps<'AudioEditor'>;
 
@@ -101,7 +103,6 @@ export function AudioEditorScreen({ navigation, route }: Props) {
   } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewRequestIdRef = useRef(0);
-  const addingTrackIdsRef = useRef<Set<string>>(new Set());
 
   const showToastNotice = useCallback(
     (kind: 'added' | 'removed', label: string) => {
@@ -129,6 +130,11 @@ export function AudioEditorScreen({ navigation, route }: Props) {
         .filter(track => track.type === 'audio')
         .flatMap(track => track.clips) ?? [],
     [project],
+  );
+
+  const addedTrackTitles = useMemo(
+    () => new Set(audioClips.map(clip => clip.displayName)),
+    [audioClips],
   );
 
   const isVideoAudioMuted = useMemo(
@@ -187,6 +193,7 @@ export function AudioEditorScreen({ navigation, route }: Props) {
   }, [isRecording]);
 
   useEffect(() => {
+    prefetchFeaturedCatalogAudio();
     return () => {
       previewRequestIdRef.current += 1;
       if (toastTimerRef.current) {
@@ -335,44 +342,40 @@ export function AudioEditorScreen({ navigation, route }: Props) {
     const immediateUri =
       (previewTrack?.id === track.id ? previewUri : null) ??
       getCachedCatalogTrackAudioUri(track.id);
+    const clipId = generateId('aud');
 
-    const commitClip = (sourceUri: string | null) => {
-      dispatch(
-        addAudioTrackClip({
-          projectId: project.id,
-          title: track.title,
-          startMs: playheadMs,
-          durationMs: spanMs,
-          sourceUri,
-          sourceStartMs: startMs,
-          sourceEndMs: endMs,
-        }),
-      );
-      setSelectedAudioClipId(null);
-      showToastNotice('added', track.title);
-    };
+    // Commit immediately so the track appears on the timeline in 0ms with zero stall
+    dispatch(
+      addAudioTrackClip({
+        projectId: project.id,
+        clipId,
+        title: track.title,
+        startMs: playheadMs,
+        durationMs: spanMs,
+        sourceUri: immediateUri ?? null,
+        sourceStartMs: startMs,
+        sourceEndMs: endMs,
+      }),
+    );
+    setSelectedAudioClipId(clipId);
+    showToastNotice('added', track.title);
 
-    if (immediateUri || !hasNativeCatalogAudioSynth()) {
-      commitClip(immediateUri ?? null);
-      return;
+    // If native WAV cache isn't warm yet, synthesize in background & attach silently
+    if (!immediateUri && hasNativeCatalogAudioSynth()) {
+      resolvePlayableCatalogTrackUri(track)
+        .then(resolvedUri => {
+          if (resolvedUri) {
+            dispatch(
+              attachClipMediaSourceUri({
+                projectId: project.id,
+                clipId,
+                sourceUri: resolvedUri,
+              }),
+            );
+          }
+        })
+        .catch(() => {});
     }
-
-    // Prevent double-tap duplicate inserts while native WAV cache is generating
-    if (addingTrackIdsRef.current.has(track.id)) {
-      return;
-    }
-    addingTrackIdsRef.current.add(track.id);
-
-    resolvePlayableCatalogTrackUri(track)
-      .then(resolvedUri => {
-        commitClip(resolvedUri);
-      })
-      .catch(() => {
-        commitClip(null);
-      })
-      .finally(() => {
-        addingTrackIdsRef.current.delete(track.id);
-      });
   };
 
   const handleImportLocalAudio = async () => {
@@ -564,6 +567,7 @@ export function AudioEditorScreen({ navigation, route }: Props) {
               sortBy={sortBy}
               featuredTracks={featuredTrendingTracks}
               tracks={filteredCatalogTracks}
+              addedTrackTitles={addedTrackTitles}
               previewTrackId={previewTrack?.id ?? null}
               isPreviewPlaying={isPreviewPlaying}
               onChangeSearch={setSearchQuery}
@@ -588,6 +592,7 @@ export function AudioEditorScreen({ navigation, route }: Props) {
                 playbackPositionMs={previewPositionMs}
                 rangeStartMs={portionStartMs}
                 rangeEndMs={portionEndMs}
+                videoDurationMs={project.durationMs}
                 onTogglePlay={() => {
                   startOrTogglePreview(previewTrack, false).catch(() => {});
                 }}
@@ -785,7 +790,18 @@ export function AudioEditorScreen({ navigation, route }: Props) {
               style={styles.removedToastUndoBtn}>
               <Text style={styles.removedToastUndoText}>Undo</Text>
             </Pressable>
-          ) : null}
+          ) : (
+            <Pressable
+              testID="audio-studio-back-to-editor"
+              onPress={() => {
+                triggerHapticSelection();
+                stopAudioTrackPreview();
+                navigation.goBack();
+              }}
+              style={styles.removedToastUndoBtn}>
+              <Text style={styles.removedToastUndoText}>To Editor →</Text>
+            </Pressable>
+          )}
         </View>
       ) : null}
 

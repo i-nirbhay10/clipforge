@@ -21,6 +21,7 @@ import androidx.media3.effect.Presentation
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
@@ -28,6 +29,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.clipforge.rendering.CliporaMediaEffects
 import com.clipforge.rendering.VolumeFadeAudioProcessor
 import com.facebook.react.bridge.Arguments
@@ -150,6 +152,7 @@ class CliporaExportModule(
         val root = JSONObject(configJson)
         val targetHeight = root.optInt("targetHeight", 1080).coerceIn(480, 2160)
         val targetFrameRate = root.optInt("frameRate", 30).coerceIn(24, 60)
+        val bitrateMbps = root.optDouble("bitrateMbps", 10.0).coerceIn(2.0, 50.0)
         val clipsArray = root.optJSONArray("clips")
         val overlaysArray = root.optJSONArray("overlays")
         val audioClipsArray = root.optJSONArray("audioClips")
@@ -173,6 +176,10 @@ class CliporaExportModule(
             val fadeInMs = clip.optLong("fadeInMs", 0L).coerceAtLeast(0L)
             val fadeOutMs = clip.optLong("fadeOutMs", 0L).coerceAtLeast(0L)
             val rotationDeg = clip.optInt("rotationDeg", 0)
+            val scale = clip.optDouble("scale", 1.0).toFloat().coerceIn(0.25f, 3.0f)
+            val flipH = clip.optBoolean("flipH", false)
+            val flipV = clip.optBoolean("flipV", false)
+            val colorGradingObj = clip.optJSONObject("colorGrading")
             val mediaType = clip.optString("type", "video")
             val filterId = clip.optString("filterId", "none")
             val filterIntensity = clip.optDouble("filterIntensity", 0.0).toFloat()
@@ -190,9 +197,17 @@ class CliporaExportModule(
             }
 
             val videoEffects = mutableListOf<Effect>(Presentation.createForHeight(targetHeight))
-            if (rotationDeg != 0) {
+            val hasTransform =
+                rotationDeg != 0 ||
+                    kotlin.math.abs(scale - 1.0f) > 0.02f ||
+                    flipH ||
+                    flipV
+            if (hasTransform) {
+              val sx = scale * (if (flipH) -1f else 1f)
+              val sy = scale * (if (flipV) -1f else 1f)
               videoEffects.add(
                   ScaleAndRotateTransformation.Builder()
+                      .setScale(sx, sy)
                       .setRotationDegrees(rotationDeg.toFloat())
                       .build(),
               )
@@ -200,6 +215,9 @@ class CliporaExportModule(
             if (mediaType == "video" && kotlin.math.abs(speed - 1.0f) > 0.02f) {
               videoEffects.add(SpeedChangeEffect(speed))
             }
+            videoEffects.addAll(
+                CliporaMediaEffects.buildColorGradingEffects(colorGradingObj),
+            )
             videoEffects.addAll(
                 CliporaMediaEffects.buildColorAndVisualEffects(
                     filterId = filterId,
@@ -255,8 +273,18 @@ class CliporaExportModule(
             }
         val outFile = File(exportDir, "Clipora_${System.currentTimeMillis()}.mp4")
 
+        val encoderFactory =
+            DefaultEncoderFactory.Builder(reactContext)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate((bitrateMbps * 1_000_000.0).toInt())
+                        .build(),
+                )
+                .build()
+
         val transformer =
             Transformer.Builder(reactContext)
+                .setEncoderFactory(encoderFactory)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
                 .addListener(
@@ -318,7 +346,12 @@ class CliporaExportModule(
         }
 
         val compositionBuilder = Composition.Builder(sequences)
-        val textOverlays = CliporaMediaEffects.buildTextAndStickerOverlays(overlaysArray, targetHeight)
+        val textOverlays =
+            CliporaMediaEffects.buildTextAndStickerOverlays(
+                context = reactContext,
+                overlaysJson = overlaysArray,
+                targetHeight = targetHeight,
+            )
         if (textOverlays.isNotEmpty()) {
           compositionBuilder.setEffects(
               Effects(emptyList(), listOf(OverlayEffect(textOverlays))),

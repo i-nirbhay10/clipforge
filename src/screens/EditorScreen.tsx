@@ -3,13 +3,20 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppButton, AppIcon } from '../components';
 import {
+  AudioCatalogTrack,
   AudioLayerPlaybackSpec,
   AudioSourceMode,
   cleanupAudioClipResources,
+  generateBeatMarkersForClip,
+  getCachedCatalogTrackAudioUri,
+  getOrExtractAudioWaveform,
+  hasNativeCatalogAudioSynth,
   importLocalAudioClipPayload,
+  resolvePlayableCatalogTrackUri,
   stopNativeAudioPreview,
   syncNativeAudioLayers,
 } from '../features/audio';
+import { getOrGenerateThumbnail } from '../features/media';
 import {
   AddStickerPayload,
   ClipQuickMenu,
@@ -30,9 +37,12 @@ import {
   addAudioTrackClip,
   addStickerOverlay,
   addTextOverlay,
+  attachClipMediaSourceUri,
+  attachClipThumbnailUri,
   deleteClip,
   duplicateClip,
   extractAudioFromVideoClip,
+  freezeFrameAtPlayhead,
   pasteClipAtPlayhead,
   redoTimeline,
   removeClipKeyframe,
@@ -40,7 +50,7 @@ import {
   repositionClipStart,
   rotateClipBy90,
   setAllVideoAudioMuted,
-  setAllVideoAudioVolume,
+  setAudioClipBeatMarkers,
   syncAllTrackVolumes,
   setClipTransition,
   setClipVisualTreatment,
@@ -62,6 +72,8 @@ import {
   updateClipPosition,
   updateClipScale,
   updateClipSpeed,
+  updateClipSpeedRamp,
+  updateClipTransform,
   updateClipVolume,
   updateProjectAspectRatio,
   updateProjectCanvasBackground,
@@ -81,11 +93,16 @@ import {
   ColorGradingSettings,
   CropPreset,
   KeyframeProperty,
+  SpeedRampPresetId,
   TextOverlayStyle,
   TimelineClip,
   Vec2,
 } from '../types';
-import { ASPECT_RATIO_PRESETS, evaluateClipKeyframes } from '../utils';
+import {
+  ASPECT_RATIO_PRESETS,
+  evaluateClipKeyframes,
+  generateId,
+} from '../utils';
 
 type Props = RootStackScreenProps<'Editor'>;
 
@@ -152,20 +169,29 @@ export function EditorScreen({ navigation, route }: Props) {
     useState<ToolbarElementContext | null>(null);
   const [quickMenuClipId, setQuickMenuClipId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [removedAudioNotice, setRemovedAudioNotice] = useState<string | null>(
-    null,
-  );
+  const [audioNotice, setAudioNotice] = useState<{
+    kind: 'added' | 'removed';
+    label: string;
+  } | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const showRemovedAudioNotice = useCallback((label: string) => {
-    setRemovedAudioNotice(label);
-    if (noticeTimerRef.current) {
-      clearTimeout(noticeTimerRef.current);
-    }
-    noticeTimerRef.current = setTimeout(() => {
-      setRemovedAudioNotice(null);
-    }, 4000);
-  }, []);
+  const showAudioNotice = useCallback(
+    (kind: 'added' | 'removed', label: string) => {
+      setAudioNotice({ kind, label });
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+      }
+      noticeTimerRef.current = setTimeout(() => {
+        setAudioNotice(null);
+      }, 3800);
+    },
+    [],
+  );
+
+  const showRemovedAudioNotice = useCallback(
+    (label: string) => showAudioNotice('removed', label),
+    [showAudioNotice],
+  );
 
   useEffect(
     () => () => {
@@ -409,7 +435,8 @@ export function EditorScreen({ navigation, route }: Props) {
         clip =>
           clip.type === 'text' ||
           clip.type === 'sticker' ||
-          clip.type === 'image',
+          clip.type === 'image' ||
+          clip.type === 'video',
       );
     return items.length > 0 ? items : EMPTY_CLIPS;
   }, [project]);
@@ -565,6 +592,34 @@ export function EditorScreen({ navigation, route }: Props) {
     }
     setIsPlaying(!state.isPlaying);
   }, [setIsPlaying, setPlayheadMs]);
+
+  const handleTransformOverlay = useCallback(
+    (
+      clipId: string,
+      patch: { position?: Vec2; scale?: number; rotationDeg?: number },
+    ) => {
+      dispatch(
+        updateClipTransform({
+          projectId,
+          clipId,
+          position: patch.position,
+          scale: patch.scale,
+          rotationDeg: patch.rotationDeg,
+        }),
+      );
+    },
+    [dispatch, projectId],
+  );
+
+  const handleDeleteOverlayById = useCallback(
+    (clipId: string) => {
+      dispatch(deleteClip({ projectId, clipId }));
+      if (useEditorUiStore.getState().selectedClipId === clipId) {
+        setSelectedClipId(null);
+      }
+    },
+    [dispatch, projectId, setSelectedClipId],
+  );
 
   const handleToggleFullscreen = useCallback(
     () => setIsFullscreen(prev => !prev),
@@ -1058,6 +1113,104 @@ export function EditorScreen({ navigation, route }: Props) {
     [dispatch, projectId],
   );
 
+  const handleSelectSpeedRamp = useCallback(
+    (speedRamp: SpeedRampPresetId) => {
+      const clip = targetClipRef.current;
+      if (clip) {
+        dispatch(
+          updateClipSpeedRamp({
+            projectId,
+            clipId: clip.id,
+            speedRamp,
+          }),
+        );
+      }
+    },
+    [dispatch, projectId],
+  );
+
+  const handleFreezeFrame = useCallback(() => {
+    const clip =
+      targetClipRef.current?.type === 'video'
+        ? targetClipRef.current
+        : activeVideoClipRef.current;
+    if (!clip || clip.type !== 'video') {
+      return;
+    }
+    const playhead = useEditorUiStore.getState().playheadMs;
+    const freezeClipId = generateId('frz');
+    dispatch(
+      freezeFrameAtPlayhead({
+        projectId,
+        clipId: clip.id,
+        playheadMs: playhead,
+        freezeClipId,
+        freezeDurationMs: 2500,
+        frameThumbnailUri: clip.thumbnailUri,
+      }),
+    );
+    setSelectedClipId(freezeClipId);
+
+    // Extract the exact source frame asynchronously so the freeze clip displays
+    // the precise playhead frame rather than the clip's opening thumbnail.
+    if (clip.mediaSourceUri) {
+      const offsetMs = Math.max(0, playhead - clip.timelineStartMs);
+      const sourceTimeMs = Math.max(
+        clip.sourceStartMs,
+        Math.min(
+          clip.sourceEndMs,
+          clip.sourceStartMs + Math.round(offsetMs * (clip.playbackSpeed || 1)),
+        ),
+      );
+      getOrGenerateThumbnail(clip.mediaSourceUri, sourceTimeMs)
+        .then(frameUri => {
+          if (frameUri) {
+            dispatch(
+              attachClipThumbnailUri({
+                projectId,
+                clipId: freezeClipId,
+                thumbnailUri: frameUri,
+              }),
+            );
+          }
+        })
+        .catch(() => {});
+    }
+  }, [dispatch, projectId, setSelectedClipId]);
+
+  const handleToggleBeatMarkers = useCallback(
+    (audioClip: TimelineClip) => {
+      if (audioClip.beatMarkersMs && audioClip.beatMarkersMs.length > 0) {
+        dispatch(
+          setAudioClipBeatMarkers({
+            projectId,
+            clipId: audioClip.id,
+            beatMarkersMs: [],
+          }),
+        );
+        return;
+      }
+      const applyBeats = (peaks?: number[]) => {
+        const markers = generateBeatMarkersForClip(audioClip, peaks);
+        dispatch(
+          setAudioClipBeatMarkers({
+            projectId,
+            clipId: audioClip.id,
+            beatMarkersMs: markers,
+          }),
+        );
+      };
+      if (audioClip.mediaSourceUri) {
+        getOrExtractAudioWaveform(audioClip.mediaSourceUri, 64)
+          .then(peaks => applyBeats(peaks))
+          .catch(() => applyBeats());
+      } else {
+        applyBeats();
+      }
+    },
+    [dispatch, projectId],
+  );
+
   const handleRotate = useCallback(() => {
     const clip = targetClipRef.current;
     if (clip) {
@@ -1107,13 +1260,6 @@ export function EditorScreen({ navigation, route }: Props) {
     );
   }, [dispatch, projectId]);
 
-  const handleChangeOriginalVolume = useCallback(
-    (volume: number) => {
-      dispatch(setAllVideoAudioVolume({ projectId, volume }));
-    },
-    [dispatch, projectId],
-  );
-
   const handleExtractOriginalAudio = useCallback(() => {
     const vidClip = activeVideoClipRef.current;
     if (!vidClip) {
@@ -1125,7 +1271,8 @@ export function EditorScreen({ navigation, route }: Props) {
         videoClipId: vidClip.id,
       }),
     );
-  }, [dispatch, projectId]);
+    showAudioNotice('added', `${vidClip.displayName} Audio`);
+  }, [dispatch, projectId, showAudioNotice]);
 
   const handleToggleAudioClipMute = useCallback(
     (clipId: string) => {
@@ -1179,20 +1326,70 @@ export function EditorScreen({ navigation, route }: Props) {
         if (!payload) {
           return;
         }
+        const clipId = generateId('aud');
         dispatch(
           addAudioTrackClip({
             projectId,
+            clipId,
             title: payload.title,
             startMs: useEditorUiStore.getState().playheadMs,
             durationMs: payload.durationMs,
             sourceUri: payload.sourceUri,
           }),
         );
+        setSelectedClipId(clipId);
+        showAudioNotice('added', payload.title);
       })
       .catch(() => {
         handleOpenAudioStudio('music');
       });
-  }, [dispatch, handleOpenAudioStudio, projectId]);
+  }, [
+    dispatch,
+    handleOpenAudioStudio,
+    projectId,
+    setSelectedClipId,
+    showAudioNotice,
+  ]);
+
+  const handleQuickAddCatalogTrack = useCallback(
+    (track: AudioCatalogTrack) => {
+      const clipId = generateId('aud');
+      const immediateUri = getCachedCatalogTrackAudioUri(track.id);
+      const startMs = useEditorUiStore.getState().playheadMs;
+
+      dispatch(
+        addAudioTrackClip({
+          projectId,
+          clipId,
+          title: track.title,
+          startMs,
+          durationMs: track.durationMs,
+          sourceUri: immediateUri ?? null,
+          sourceStartMs: 0,
+          sourceEndMs: track.durationMs,
+        }),
+      );
+      setSelectedClipId(clipId);
+      showAudioNotice('added', track.title);
+
+      if (!immediateUri && hasNativeCatalogAudioSynth()) {
+        resolvePlayableCatalogTrackUri(track)
+          .then(resolvedUri => {
+            if (resolvedUri) {
+              dispatch(
+                attachClipMediaSourceUri({
+                  projectId,
+                  clipId,
+                  sourceUri: resolvedUri,
+                }),
+              );
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [dispatch, projectId, setSelectedClipId, showAudioNotice],
+  );
 
   const handleAddText = useCallback(
     (
@@ -1613,11 +1810,15 @@ export function EditorScreen({ navigation, route }: Props) {
           canvasBackground={project.canvasBackground}
           activeVideoClip={activeVideoClip}
           activeOverlays={activeOverlays}
+          selectedClipId={selectedClipId}
           totalDurationMs={totalDurationMs}
           isPlaying={isPlaying}
           isFullscreen={isFullscreen}
           isOriginalMuted={Boolean(activeVideoClip?.isMuted)}
           onToggleOriginalMute={handleToggleOriginalMute}
+          onSelectOverlay={handleSelectClip}
+          onTransformOverlay={handleTransformOverlay}
+          onDeleteOverlay={handleDeleteOverlayById}
           onTogglePlay={handleTogglePlay}
           onToggleFullscreen={handleToggleFullscreen}
           onAddMedia={handleAddMedia}
@@ -1674,6 +1875,7 @@ export function EditorScreen({ navigation, route }: Props) {
             setActiveTool('canvas');
           }}
           onQuickSplit={handleSplit}
+          onDeleteAudioClip={handleDeleteAudioClip}
           onInlineTrimClip={handleInlineTrimClip}
           onRepositionClip={handleRepositionClip}
           onReorderVideoClip={handleReorderVideoClip}
@@ -1758,8 +1960,10 @@ export function EditorScreen({ navigation, route }: Props) {
           onClose={handleCloseTool}
           onOpenPrecisionTrim={handleOpenPrecisionTrim}
           onSplit={handleSplit}
+          onFreezeFrame={handleFreezeFrame}
           onTrimEnd={handleTrimEnd}
           onChangeSpeed={handleChangeSpeed}
+          onSelectSpeedRamp={handleSelectSpeedRamp}
           onRotate={handleRotate}
           onFlipHorizontal={handleFlipHorizontal}
           onFlipVertical={handleFlipVertical}
@@ -1768,8 +1972,6 @@ export function EditorScreen({ navigation, route }: Props) {
           onToggleReverse={handleToggleReverse}
           onDuplicate={handleDuplicate}
           onDelete={handleDelete}
-          onToggleOriginalMute={handleToggleOriginalMute}
-          onChangeOriginalVolume={handleChangeOriginalVolume}
           onExtractOriginalAudio={handleExtractOriginalAudio}
           onSelectAudioClip={handleSelectClip}
           onToggleAudioClipMute={handleToggleAudioClipMute}
@@ -1777,7 +1979,9 @@ export function EditorScreen({ navigation, route }: Props) {
           onChangeAudioClipFade={handleChangeAudioClipFade}
           onDeleteAudioClip={handleDeleteAudioClip}
           onSyncAllTrackVolumes={handleSyncAllTrackVolumes}
+          onToggleBeatMarkers={handleToggleBeatMarkers}
           onAddAudioTrack={handleAddAudioTrack}
+          onQuickAddCatalogTrack={handleQuickAddCatalogTrack}
           onOpenAudioStudio={handleOpenAudioStudio}
           onAddText={handleAddText}
           onGenerateAutoCaptions={handleGenerateAutoCaptions}
@@ -1808,17 +2012,35 @@ export function EditorScreen({ navigation, route }: Props) {
         />
       </View>
 
-      {removedAudioNotice ? (
-        <View style={styles.undoToast} testID="editor-audio-removed-toast">
-          <AppIcon name="trash" size={13} color={colors.danger} />
+      {audioNotice ? (
+        <View
+          style={styles.undoToast}
+          testID={
+            audioNotice.kind === 'removed'
+              ? 'editor-audio-removed-toast'
+              : 'editor-audio-added-toast'
+          }>
+          <AppIcon
+            name={audioNotice.kind === 'removed' ? 'trash' : 'check'}
+            size={13}
+            color={
+              audioNotice.kind === 'removed' ? colors.danger : colors.success
+            }
+          />
           <Text numberOfLines={1} style={styles.undoToastText}>
-            Removed "{removedAudioNotice}"
+            {audioNotice.kind === 'removed'
+              ? `Removed "${audioNotice.label}"`
+              : `Added "${audioNotice.label}" to timeline`}
           </Text>
           <Pressable
-            testID="editor-audio-removed-undo"
+            testID={
+              audioNotice.kind === 'removed'
+                ? 'editor-audio-removed-undo'
+                : 'editor-audio-added-undo'
+            }
             onPress={() => {
               handleUndo();
-              setRemovedAudioNotice(null);
+              setAudioNotice(null);
             }}
             style={styles.undoToastBtn}>
             <Text style={styles.undoToastBtnText}>Undo</Text>
@@ -1835,8 +2057,10 @@ export function EditorScreen({ navigation, route }: Props) {
           selectedClip?.type === 'audio' && selectedClip.isMuted,
         )}
         hasCopiedClip={Boolean(copiedClip)}
+        hasSelectedClip={Boolean(targetClipForEdit)}
         onSelectTool={handleSelectTool}
         onSelectContextAction={handleSelectContextAction}
+        onPressDeleteSelected={handleDelete}
         onPressContextBack={handlePressContextBack}
       />
     </SafeAreaView>

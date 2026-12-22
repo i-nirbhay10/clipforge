@@ -1,6 +1,7 @@
 export * from './data/audioCatalog';
 export * from './services/nativeAudioService';
 export * from './services/trendingAudioService';
+export * from './utils/beatDetection';
 export * from './hooks/useAudioWaveform';
 export * from './components/AudioSourceTabs';
 export * from './components/AudioLibraryBrowser';

@@ -212,6 +212,58 @@ describe('Offline Persistence, Error Boundary & Preview Parity', () => {
     cleanup2();
   });
 
+  test('changing onboarding before disk hydration settles never overwrites saved profile or preferences with defaults', async () => {
+    let resolveSettingsRead!: (value: string | null) => void;
+    const savedSettings = JSON.stringify({
+      hasCompletedOnboarding: false,
+      profile: {
+        username: 'Saved Creator',
+        email: 'saved@clipforge.dev',
+        avatarAccent: '#0F766E',
+      },
+      preferences: {
+        themeMode: 'dark',
+        defaultExportResolution: '4K',
+        defaultFrameRate: 60,
+        autoSaveEnabled: true,
+        autoSaveIntervalSec: 30,
+        language: 'Japanese',
+      },
+      downloadHistory: [],
+    });
+
+    NativeModules.CliporaStorage = {
+      readItem: jest.fn((key: string) => {
+        if (key === SETTINGS_STORAGE_KEY) {
+          return new Promise<string | null>(resolve => {
+            resolveSettingsRead = resolve;
+          });
+        }
+        return Promise.resolve(null);
+      }),
+      writeItem: jest.fn(async () => true),
+      removeItem: jest.fn(async () => true),
+    };
+
+    const store = makeTestStore();
+    const cleanup = initializeStorePersistence(store);
+
+    // Mutate only onboarding before disk hydration settles
+    store.dispatch(setOnboardingCompleted(true));
+    resolveSettingsRead(savedSettings);
+    await waitForStoreHydration();
+
+    const state = store.getState().settings;
+    expect(state.hasCompletedOnboarding).toBe(true);
+    expect(state.profile.username).toBe('Saved Creator');
+    expect(state.profile.email).toBe('saved@clipforge.dev');
+    expect(state.preferences.themeMode).toBe('dark');
+    expect(state.preferences.defaultExportResolution).toBe('4K');
+    expect(state.preferences.language).toBe('Japanese');
+
+    cleanup();
+  });
+
   test('AppErrorBoundary catches render errors and recovers on retry', () => {
     const consoleSpy = jest
       .spyOn(console, 'error')

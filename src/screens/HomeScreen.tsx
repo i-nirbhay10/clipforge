@@ -12,6 +12,8 @@ import { AppIcon } from '../components';
 import {
   AudioCatalogTrack,
   ensureCatalogTrackAudioUri,
+  getCachedCatalogTrackAudioUri,
+  hasNativeCatalogAudioSynth,
   resolvePlayableCatalogTrackUri,
 } from '../features/audio';
 import {
@@ -39,6 +41,7 @@ import { RootStackScreenProps } from '../navigation/types';
 import {
   addAudioTrackClip,
   addTextOverlay,
+  attachClipMediaSourceUri,
   createProject,
   deleteProject,
   duplicateProject,
@@ -47,6 +50,7 @@ import {
 } from '../store/slices/projectsSlice';
 import { colors, radii, spacing, typography, useAppTheme } from '../theme';
 import { AspectRatioPreset, Project } from '../types';
+import { generateId } from '../utils';
 
 type Props = RootStackScreenProps<'Home'>;
 
@@ -106,34 +110,38 @@ export function HomeScreen({ navigation }: Props) {
         isCaption: false,
       }),
     );
-    ensureCatalogTrackAudioUri({
-      trackId: template.audioTrackId,
-      bpm: template.audioBpm,
-      durationMs: template.audioDurationMs,
-      synthStyle: template.audioSynthStyle,
-    })
-      .then(audioUri => {
-        dispatch(
-          addAudioTrackClip({
-            projectId,
-            title: template.audioTitle,
-            startMs: 0,
-            durationMs: template.audioDurationMs,
-            sourceUri: audioUri,
-          }),
-        );
+    const audioClipId = generateId('aud');
+    const cachedUri = getCachedCatalogTrackAudioUri(template.audioTrackId);
+    dispatch(
+      addAudioTrackClip({
+        projectId,
+        clipId: audioClipId,
+        title: template.audioTitle,
+        startMs: 0,
+        durationMs: template.audioDurationMs,
+        sourceUri: cachedUri,
+      }),
+    );
+    if (!cachedUri && hasNativeCatalogAudioSynth()) {
+      ensureCatalogTrackAudioUri({
+        trackId: template.audioTrackId,
+        bpm: template.audioBpm,
+        durationMs: template.audioDurationMs,
+        synthStyle: template.audioSynthStyle,
       })
-      .catch(() => {
-        dispatch(
-          addAudioTrackClip({
-            projectId,
-            title: template.audioTitle,
-            startMs: 0,
-            durationMs: template.audioDurationMs,
-            sourceUri: null,
-          }),
-        );
-      });
+        .then(audioUri => {
+          if (audioUri) {
+            dispatch(
+              attachClipMediaSourceUri({
+                projectId,
+                clipId: audioClipId,
+                sourceUri: audioUri,
+              }),
+            );
+          }
+        })
+        .catch(() => {});
+    }
     navigation.navigate('Editor', { projectId });
   };
 
@@ -149,37 +157,47 @@ export function HomeScreen({ navigation }: Props) {
           }),
         ).payload.id;
 
-    resolvePlayableCatalogTrackUri(track)
-      .then(uri => {
-        dispatch(
-          addAudioTrackClip({
-            projectId: targetProjectId,
-            title: track.title,
-            startMs: 0,
-            durationMs: track.durationMs,
-            sourceUri: uri,
-          }),
-        );
-      })
-      .catch(() => {
-        dispatch(
-          addAudioTrackClip({
-            projectId: targetProjectId,
-            title: track.title,
-            startMs: 0,
-            durationMs: track.durationMs,
-            sourceUri: null,
-          }),
-        );
-      });
+    const audioClipId = generateId('aud');
+    const cachedUri = getCachedCatalogTrackAudioUri(track.id);
+    dispatch(
+      addAudioTrackClip({
+        projectId: targetProjectId,
+        clipId: audioClipId,
+        title: track.title,
+        startMs: 0,
+        durationMs: track.durationMs,
+        sourceUri: cachedUri,
+      }),
+    );
+    if (!cachedUri && hasNativeCatalogAudioSynth()) {
+      resolvePlayableCatalogTrackUri(track)
+        .then(uri => {
+          if (uri) {
+            dispatch(
+              attachClipMediaSourceUri({
+                projectId: targetProjectId,
+                clipId: audioClipId,
+                sourceUri: uri,
+              }),
+            );
+          }
+        })
+        .catch(() => {});
+    }
 
-    navigation.navigate('AudioEditor', { projectId: targetProjectId });
+    navigation.navigate('AudioEditor', {
+      projectId: targetProjectId,
+      initialMode: 'music',
+    });
   };
 
   const handleVoiceoverShortcut = () => {
     const latest = sortedProjects[0];
     if (latest) {
-      navigation.navigate('AudioEditor', { projectId: latest.id });
+      navigation.navigate('AudioEditor', {
+        projectId: latest.id,
+        initialMode: 'voiceover',
+      });
       return;
     }
     const created = dispatch(
@@ -189,7 +207,10 @@ export function HomeScreen({ navigation }: Props) {
         frameRate: 30,
       }),
     );
-    navigation.navigate('AudioEditor', { projectId: created.payload.id });
+    navigation.navigate('AudioEditor', {
+      projectId: created.payload.id,
+      initialMode: 'voiceover',
+    });
   };
 
   const handleOpenProject = (project: Project) => {

@@ -21,10 +21,21 @@ import {
 } from '../../../types';
 import {
   evaluateClipKeyframes,
+  evaluateSpeedRampAt,
   formatTimecode,
   triggerHapticImpact,
   triggerHapticTick,
 } from '../../../utils';
+import {
+  CanvasSnapGuides,
+  EMPTY_CANVAS_SNAP_GUIDES,
+  SAFE_ZONE_INSET_RATIO,
+} from '../utils/canvasSnap';
+import {
+  InteractiveOverlayNode,
+  OverlayTransformPatch,
+} from './InteractiveOverlayNode';
+import { InteractiveVideoLayer } from './InteractiveVideoLayer';
 import { NativeVideoSurface } from './NativeVideoSurface';
 
 interface EditorPreviewAreaProps {
@@ -36,12 +47,16 @@ interface EditorPreviewAreaProps {
   canvasBackground?: CanvasBackground;
   activeVideoClip: TimelineClip | null;
   activeOverlays: TimelineClip[];
+  selectedClipId?: string | null;
   playheadMs?: number;
   totalDurationMs: number;
   isPlaying: boolean;
   isFullscreen: boolean;
   isOriginalMuted?: boolean;
   onToggleOriginalMute?: () => void;
+  onSelectOverlay?: (clipId: string) => void;
+  onTransformOverlay?: (clipId: string, patch: OverlayTransformPatch) => void;
+  onDeleteOverlay?: (clipId: string) => void;
   onTogglePlay: () => void;
   onToggleFullscreen: () => void;
   onAddMedia: () => void;
@@ -82,6 +97,15 @@ function LiveVideoSeekBridgeBase({
   const effectiveVolume = clip.isMuted
     ? 0
     : Math.max(0, Math.min(1.5, kfEval.volume * fadeGain));
+  const clipProgress =
+    clip.timelineDurationMs > 0
+      ? Math.max(0, Math.min(1, elapsedInClip / clip.timelineDurationMs))
+      : 0;
+  const effectiveSpeed = evaluateSpeedRampAt(
+    clip.speedRamp,
+    clipProgress,
+    clip.playbackSpeed,
+  );
   const rawSeekMs = clip.isReversed
     ? clip.sourceEndMs - elapsedInClip * clip.playbackSpeed
     : clip.sourceStartMs + elapsedInClip * clip.playbackSpeed;
@@ -96,7 +120,7 @@ function LiveVideoSeekBridgeBase({
       paused={!isPlaying || !active}
       seekPositionMs={clipLocalSeekMs}
       volume={effectiveVolume}
-      playbackSpeed={clip.playbackSpeed}
+      playbackSpeed={effectiveSpeed}
       style={StyleSheet.absoluteFill}
     />
   );
@@ -183,12 +207,16 @@ function EditorPreviewAreaBase({
   canvasBackground,
   activeVideoClip,
   activeOverlays,
+  selectedClipId = null,
   playheadMs,
   totalDurationMs,
   isPlaying,
   isFullscreen,
   isOriginalMuted = false,
   onToggleOriginalMute,
+  onSelectOverlay,
+  onTransformOverlay,
+  onDeleteOverlay,
   onTogglePlay,
   onToggleFullscreen,
   onAddMedia,
@@ -199,6 +227,9 @@ function EditorPreviewAreaBase({
     w: number;
     h: number;
   } | null>(null);
+  const [snapGuides, setSnapGuides] = useState<CanvasSnapGuides>(
+    EMPTY_CANVAS_SNAP_GUIDES,
+  );
 
   // Only subscribe to live playhead updates when a visible clip uses keyframes or an incoming transition
   const needsLiveTimelineEval = Boolean(
@@ -383,22 +414,23 @@ function EditorPreviewAreaBase({
         ) : null}
 
         {activeVideoClip ? (
-          <View
-            testID="preview-video-layer"
-            style={[
-              maskFrameStyle ?? cropFrameStyle ?? styles.mediaLayer,
-              {
-                opacity: clipOpacity,
-                transform: [
-                  { translateX: basePosX * frameW + transTranslateX },
-                  { translateY: basePosY * frameH },
-                  { scale },
-                  { scaleX: flipX },
-                  { scaleY: flipY },
-                  { rotate: `${rotation}deg` },
-                ],
-              },
-            ]}>
+          <InteractiveVideoLayer
+            clipId={activeVideoClip.id}
+            frameW={frameW}
+            frameH={frameH}
+            basePosX={basePosX}
+            basePosY={basePosY}
+            transTranslateX={transTranslateX}
+            scale={scale}
+            flipX={flipX}
+            flipY={flipY}
+            rotationDeg={rotation}
+            opacity={clipOpacity}
+            enabled={!isFullscreen && Boolean(onTransformOverlay || onSelectOverlay)}
+            containerStyle={maskFrameStyle ?? cropFrameStyle ?? styles.mediaLayer}
+            onSelect={onSelectOverlay}
+            onCommitTransform={onTransformOverlay}
+            onSnapGuideChange={setSnapGuides}>
             {activeVideoClip.type === 'video' &&
             activeVideoClip.mediaSourceUri ? (
               <>
@@ -436,7 +468,7 @@ function EditorPreviewAreaBase({
                 </Text>
               </View>
             )}
-          </View>
+          </InteractiveVideoLayer>
         ) : (
           <Pressable
             testID="preview-add-media-button"
@@ -648,167 +680,107 @@ function EditorPreviewAreaBase({
           />
         ) : null}
 
-        {/* Live Text, Captions, PiP Image & Sticker Overlays */}
+        {/* Live Interactive Text, Captions, Stickers, Images & PiP Video Overlays (Drag / Pinch / 360° Rotate) */}
         {activeOverlays.map(overlay => {
-          const isSticker = overlay.type === 'sticker';
-          const isPipImage = overlay.type === 'image';
-          const textStyle = overlay.textStyle;
           const ovLocalMs = Math.max(
             0,
             liveEvalPlayheadMs - overlay.timelineStartMs,
           );
           const ovKf = evaluateClipKeyframes(overlay, ovLocalMs);
-          const posX = ovKf.positionX;
-          const posY = ovKf.positionY;
-          const hasCustomPos = posX !== 0 || posY !== 0;
-          const rotDeg = ovKf.rotationDeg;
-          const overlayScale = ovKf.scale || 1;
-          const overlayOpacity = ovKf.opacity ?? 1;
-
-          if (isPipImage) {
-            const pipW = Math.round(frameW * Math.max(0.24, Math.min(0.75, overlayScale)));
-            const pipH = Math.round(pipW * 1.25);
-            return (
-              <View
-                key={overlay.id}
-                pointerEvents="none"
-                style={[
-                  styles.pipOverlayFrame,
-                  {
-                    width: pipW,
-                    height: pipH,
-                    opacity: overlayOpacity,
-                    transform: [
-                      { translateX: posX * frameW },
-                      { translateY: posY * frameH },
-                      { rotate: `${rotDeg}deg` },
-                    ],
-                  },
-                ]}>
-                {overlay.thumbnailUri || overlay.mediaSourceUri ? (
-                  <Image
-                    source={{
-                      uri:
-                        overlay.thumbnailUri ??
-                        overlay.mediaSourceUri ??
-                        undefined,
-                    }}
-                    style={styles.coverBgImage}
-                    resizeMode="cover"
-                  />
-                ) : (
-                  <View style={styles.pipFallback}>
-                    <AppIcon name="pip" size={16} color="#FFFFFF" />
-                  </View>
-                )}
-              </View>
-            );
-          }
-
-          if (isSticker) {
-            const isEmoji = overlay.stickerCategory === 'emoji';
-            const stickerBg =
-              textStyle?.backgroundColor &&
-              textStyle.backgroundColor !== 'transparent'
-                ? textStyle.backgroundColor
-                : undefined;
-            return (
-              <View
-                key={overlay.id}
-                pointerEvents="none"
-                style={[
-                  styles.overlayNode,
-                  !hasCustomPos && styles.stickerAnchor,
-                  {
-                    opacity: overlayOpacity,
-                    transform: [
-                      { translateX: posX * frameW },
-                      { translateY: posY * frameH },
-                      { scale: overlayScale },
-                      { rotate: `${rotDeg}deg` },
-                    ],
-                  },
-                ]}>
-                <View
-                  style={[
-                    !isEmoji && styles.stickerBadge,
-                    !isEmoji && stickerBg ? { backgroundColor: stickerBg } : null,
-                  ]}>
-                  <Text
-                    style={[
-                      styles.overlayText,
-                      isEmoji ? styles.emojiStickerText : styles.stickerTextSize,
-                      { color: textStyle?.color ?? '#FFFFFF' },
-                    ]}>
-                    {textStyle?.content ?? overlay.displayName}
-                  </Text>
-                </View>
-              </View>
-            );
-          }
-
-          const hasBg = Boolean(
-            textStyle?.backgroundColor &&
-              textStyle.backgroundColor !== 'transparent',
-          );
-          const fontSize = Math.max(
-            11,
-            Math.min(34, Math.round((textStyle?.fontSize ?? 22) * (isFullscreen ? 0.92 : 0.72))),
-          );
-
-          const dynamicTextStyle = {
-            color: textStyle?.color ?? '#FFFFFF',
-            fontSize,
-            fontFamily:
-              textStyle?.fontFamily && textStyle.fontFamily !== 'System'
-                ? textStyle.fontFamily
-                : undefined,
-            textAlign: textStyle?.alignment ?? 'center',
-            textShadowColor:
-              textStyle?.strokeWidth && textStyle.strokeColor
-                ? textStyle.strokeColor
-                : 'rgba(0, 0, 0, 0.75)',
-            textShadowRadius:
-              textStyle?.strokeWidth && textStyle.strokeWidth > 0
-                ? textStyle.strokeWidth * 2.4
-                : 3,
-          } as const;
-
           return (
-            <View
+            <InteractiveOverlayNode
               key={overlay.id}
-              pointerEvents="none"
-              style={[
-                styles.overlayNode,
-                !hasCustomPos && hasBg && styles.captionAnchor,
-                {
-                  transform: [
-                    { translateX: posX * frameW },
-                    { translateY: posY * frameH },
-                    { rotate: `${rotDeg}deg` },
-                  ],
-                },
-              ]}>
-              <View
-                style={[
-                  hasBg && styles.textBackgroundPill,
-                  hasBg && {
-                    backgroundColor: textStyle?.backgroundColor ?? undefined,
-                  },
-                ]}>
-                <Text
-                  style={[
-                    styles.overlayText,
-                    textStyle?.isBold === false && styles.overlayTextRegular,
-                    textStyle?.isItalic && styles.overlayTextItalic,
-                    dynamicTextStyle,
-                  ]}>
-                  {textStyle?.content ?? overlay.displayName}
-                </Text>
-              </View>
-            </View>
+              overlay={overlay}
+              frameW={frameW}
+              frameH={frameH}
+              posX={ovKf.positionX}
+              posY={ovKf.positionY}
+              rotDeg={ovKf.rotationDeg}
+              scale={ovKf.scale || 1}
+              opacity={ovKf.opacity ?? 1}
+              isSelected={selectedClipId === overlay.id}
+              isFullscreen={isFullscreen}
+              isPlaying={isPlaying}
+              isActive={isActive}
+              playheadMs={playheadMs ?? liveEvalPlayheadMs}
+              onSelect={onSelectOverlay}
+              onCommitTransform={onTransformOverlay}
+              onDelete={onDeleteOverlay}
+              onSnapGuideChange={setSnapGuides}
+            />
           );
         })}
+
+        {/* Title/Action Safe-Zone Frame + Magnetic Center & Safe-Edge Alignment Guides */}
+        {snapGuides.isDragging && !isFullscreen ? (
+          <View
+            testID="canvas-safe-zone-frame"
+            pointerEvents="none"
+            style={[
+              styles.safeZoneFrame,
+              {
+                left: Math.round(frameW * SAFE_ZONE_INSET_RATIO),
+                right: Math.round(frameW * SAFE_ZONE_INSET_RATIO),
+                top: Math.round(frameH * SAFE_ZONE_INSET_RATIO),
+                bottom: Math.round(frameH * SAFE_ZONE_INSET_RATIO),
+              },
+            ]}
+          />
+        ) : null}
+        {snapGuides.centerX && !isFullscreen ? (
+          <View
+            testID="canvas-snap-guide-vertical"
+            pointerEvents="none"
+            style={styles.snapGuideVertical}
+          />
+        ) : null}
+        {snapGuides.centerY && !isFullscreen ? (
+          <View
+            testID="canvas-snap-guide-horizontal"
+            pointerEvents="none"
+            style={styles.snapGuideHorizontal}
+          />
+        ) : null}
+        {snapGuides.safeLeft && !isFullscreen ? (
+          <View
+            testID="canvas-snap-guide-safe-left"
+            pointerEvents="none"
+            style={[
+              styles.safeGuideVertical,
+              { left: Math.round(frameW * SAFE_ZONE_INSET_RATIO) },
+            ]}
+          />
+        ) : null}
+        {snapGuides.safeRight && !isFullscreen ? (
+          <View
+            testID="canvas-snap-guide-safe-right"
+            pointerEvents="none"
+            style={[
+              styles.safeGuideVertical,
+              { right: Math.round(frameW * SAFE_ZONE_INSET_RATIO) },
+            ]}
+          />
+        ) : null}
+        {snapGuides.safeTop && !isFullscreen ? (
+          <View
+            testID="canvas-snap-guide-safe-top"
+            pointerEvents="none"
+            style={[
+              styles.safeGuideHorizontal,
+              { top: Math.round(frameH * SAFE_ZONE_INSET_RATIO) },
+            ]}
+          />
+        ) : null}
+        {snapGuides.safeBottom && !isFullscreen ? (
+          <View
+            testID="canvas-snap-guide-safe-bottom"
+            pointerEvents="none"
+            style={[
+              styles.safeGuideHorizontal,
+              { bottom: Math.round(frameH * SAFE_ZONE_INSET_RATIO) },
+            ]}
+          />
+        ) : null}
         {/* Floating Status Badges (Resolution, Reverse, Chroma Key, Mask, Crop) */}
         {activeVideoClip ? (
           <View pointerEvents="none" style={styles.statusStack}>
@@ -1171,48 +1143,49 @@ const styles = StyleSheet.create({
     borderWidth: 4,
     borderColor: 'rgba(255, 138, 0, 0.55)',
   },
-  overlayNode: {
+  safeZoneFrame: {
     position: 'absolute',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.sm,
-    maxWidth: '92%',
-  },
-  captionAnchor: {
-    bottom: 14,
-    left: 10,
-    right: 10,
-  },
-  stickerAnchor: {
-    top: 10,
-    right: 10,
-  },
-  textBackgroundPill: {
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(128, 213, 203, 0.55)',
     borderRadius: radii.xs,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
+    zIndex: 18,
   },
-  stickerBadge: {
-    backgroundColor: colors.gradientPurple,
-    borderRadius: radii.xs,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+  snapGuideVertical: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 1.5,
+    backgroundColor: colors.ochre,
+    opacity: 0.92,
+    zIndex: 20,
   },
-  overlayText: {
-    fontWeight: '700',
-    textAlign: 'center',
-    textShadowColor: 'rgba(0, 0, 0, 0.75)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 3,
+  snapGuideHorizontal: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 1.5,
+    backgroundColor: colors.ochre,
+    opacity: 0.92,
+    zIndex: 20,
   },
-  overlayTextRegular: {
-    fontWeight: '400',
+  safeGuideVertical: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 1.5,
+    backgroundColor: colors.primaryContainer,
+    opacity: 0.95,
+    zIndex: 20,
   },
-  overlayTextItalic: {
-    fontStyle: 'italic',
-  },
-  stickerTextSize: {
-    fontSize: 11,
+  safeGuideHorizontal: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 1.5,
+    backgroundColor: colors.primaryContainer,
+    opacity: 0.95,
+    zIndex: 20,
   },
   resolutionPill: {
     paddingHorizontal: 8,
@@ -1358,25 +1331,6 @@ const styles = StyleSheet.create({
   chromaOutline: {
     borderWidth: 2.5,
     borderStyle: 'dashed',
-  },
-  pipOverlayFrame: {
-    position: 'absolute',
-    borderRadius: radii.md,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    overflow: 'hidden',
-    backgroundColor: '#191C1B',
-    ...shadows.elevated,
-  },
-  pipFallback: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#005C55',
-  },
-  emojiStickerText: {
-    fontSize: 28,
-    lineHeight: 34,
   },
   statusStack: {
     position: 'absolute',

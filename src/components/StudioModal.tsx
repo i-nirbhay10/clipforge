@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, radii, shadows, spacing, typography } from '../theme';
+import { colors, radii, spacing, typography } from '../theme';
 import { triggerHapticSelection } from '../utils';
 import { AppIcon, AppIconName } from './icons/AppIcon';
 
@@ -19,6 +19,7 @@ interface StudioModalProps {
   visible: boolean;
   title: string;
   subtitle?: string;
+  badge?: string;
   icon?: AppIconName;
   onDismiss: () => void;
   children: React.ReactNode;
@@ -28,21 +29,22 @@ interface StudioModalProps {
 }
 
 const SIZE_MAX_HEIGHT_RATIO: Record<ModalSizePreset, number> = {
-  compact: 0.38,
-  standard: 0.48,
-  rich: 0.58,
+  compact: 0.42,
+  standard: 0.52,
+  rich: 0.62,
 };
 
 /**
- * Clean, responsive bottom-placed studio modal built on React Native <Modal>.
- * Anchors at the bottom of the screen so the live video preview stays clearly
- * visible above, adapts flexibly to screen dimensions and safe areas, and
- * dismisses via backdrop tap, close button, or Android hardware back button.
+ * Clean, transparent-backdrop bottom-placed studio modal built on React Native <Modal>.
+ * Anchors cleanly at the bottom with a structured editorial header (title, concise
+ * descriptive subtitle, optional status badge, and close button) so the live video
+ * preview remains unobstructed above.
  */
 function StudioModalBase({
   visible,
   title,
   subtitle,
+  badge,
   icon,
   onDismiss,
   children,
@@ -63,8 +65,8 @@ function StudioModalBase({
   }
 
   const maxDialogHeight = Math.max(
-    220,
-    Math.min(520, Math.round(screenHeight * SIZE_MAX_HEIGHT_RATIO[size])),
+    240,
+    Math.min(548, Math.round(screenHeight * SIZE_MAX_HEIGHT_RATIO[size])),
   );
 
   return (
@@ -89,26 +91,41 @@ function StudioModalBase({
             styles.dialog,
             {
               maxHeight: maxDialogHeight,
-              paddingBottom: Math.max(spacing.xs, insets.bottom),
+              paddingBottom: Math.max(spacing.sm, insets.bottom),
             },
           ]}>
+          {/* Subtle top editorial dock indicator */}
+          <View style={styles.handleRow} pointerEvents="none">
+            <View style={styles.handleBar} />
+          </View>
+
+          {/* Structured Editorial Header */}
           <View style={styles.header}>
             <View style={styles.titleGroup}>
               {icon ? (
                 <View style={styles.titleIconWrap}>
                   <AppIcon
                     name={icon}
-                    size={14}
+                    size={16}
                     color={colors.onSecondaryContainer}
                   />
                 </View>
               ) : null}
               <View style={styles.titleTextWrap}>
-                <Text numberOfLines={1} style={styles.title}>
-                  {title}
-                </Text>
+                <View style={styles.titleLine}>
+                  <Text numberOfLines={1} style={styles.title}>
+                    {title}
+                  </Text>
+                  {badge ? (
+                    <View style={styles.badgePill}>
+                      <Text numberOfLines={1} style={styles.badgeText}>
+                        {badge}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
                 {subtitle ? (
-                  <Text numberOfLines={1} style={styles.subtitle}>
+                  <Text numberOfLines={2} style={styles.subtitle}>
                     {subtitle}
                   </Text>
                 ) : null}
@@ -129,6 +146,7 @@ function StudioModalBase({
             </Pressable>
           </View>
 
+          {/* Well-spaced Scrollable Content Area */}
           <ScrollView
             style={styles.bodyScroll}
             contentContainerStyle={styles.bodyContent}
@@ -147,7 +165,7 @@ export const StudioModal = React.memo(StudioModalBase);
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(17, 20, 19, 0.32)',
+    backgroundColor: 'transparent',
     justifyContent: 'flex-end',
     alignItems: 'center',
   },
@@ -162,7 +180,19 @@ const styles = StyleSheet.create({
     borderRightWidth: 1,
     borderColor: colors.border,
     overflow: 'hidden',
-    ...shadows.elevated,
+    elevation: 0,
+  },
+  handleRow: {
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingBottom: 2,
+  },
+  handleBar: {
+    width: 34,
+    height: 3.5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.outlineVariant,
+    opacity: 0.7,
   },
   header: {
     flexDirection: 'row',
@@ -170,7 +200,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: spacing.sm,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.compact,
+    paddingTop: 6,
+    paddingBottom: spacing.compact,
     borderBottomWidth: 1,
     borderBottomColor: colors.borderSubtle,
     backgroundColor: colors.cardBackground,
@@ -178,42 +209,67 @@ const styles = StyleSheet.create({
   titleGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: 10,
     flex: 1,
     minWidth: 0,
   },
   titleIconWrap: {
-    width: 28,
-    height: 28,
-    borderRadius: radii.sm,
+    width: 34,
+    height: 34,
+    borderRadius: radii.md,
     backgroundColor: colors.secondaryContainer,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   titleTextWrap: {
     flex: 1,
     minWidth: 0,
+    gap: 2,
+  },
+  titleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
   },
   title: {
     ...typography.subheading,
-    fontSize: 14,
+    fontSize: 15,
+    lineHeight: 19,
     color: colors.textPrimary,
+    flexShrink: 1,
+  },
+  badgePill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    flexShrink: 0,
+  },
+  badgeText: {
+    ...typography.mono,
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.primary,
   },
   subtitle: {
-    ...typography.mono,
-    fontSize: 10.5,
+    ...typography.caption,
+    fontSize: 11.5,
+    lineHeight: 15,
     color: colors.textSecondary,
-    marginTop: 1,
   },
   closeBtn: {
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     borderRadius: radii.pill,
     backgroundColor: colors.surfaceContainerLow,
     borderWidth: 1,
     borderColor: colors.borderSubtle,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   closeBtnPressed: {
     opacity: 0.72,
@@ -223,8 +279,8 @@ const styles = StyleSheet.create({
   },
   bodyContent: {
     paddingHorizontal: spacing.md,
-    paddingTop: spacing.compact,
-    paddingBottom: spacing.md,
-    gap: spacing.sm,
+    paddingTop: 14,
+    paddingBottom: spacing.md + 2,
+    gap: 12,
   },
 });

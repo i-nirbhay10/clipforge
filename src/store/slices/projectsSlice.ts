@@ -10,6 +10,7 @@ import {
   KeyframeProperty,
   Project,
   ProjectHistoryState,
+  SpeedRampPresetId,
   StickerCategory,
   StickerMotion,
   TimelineClip,
@@ -22,6 +23,7 @@ import {
   createEmptyProject,
   CreateProjectOptions,
   generateId,
+  getSpeedRampAverageMultiplier,
 } from '../../utils';
 
 export const MIN_TRACK_VOLUME = 0;
@@ -613,6 +615,7 @@ const projectsSlice = createSlice({
         Math.round(sourceSpanMs / safeSpeed),
       );
       loc.clip.playbackSpeed = safeSpeed;
+      loc.clip.speedRamp = 'none';
       loc.clip.timelineDurationMs = nextDurationMs;
       loc.clip.fadeInMs = Math.min(loc.clip.fadeInMs, nextDurationMs);
       loc.clip.fadeOutMs = Math.min(loc.clip.fadeOutMs, nextDurationMs);
@@ -625,6 +628,195 @@ const projectsSlice = createSlice({
       }));
       resolveVideoTrackOverlaps(loc.track);
       recalculateTimelineDuration(project);
+    },
+    updateClipSpeedRamp(
+      state,
+      action: PayloadAction<{
+        projectId: string;
+        clipId: string;
+        speedRamp: SpeedRampPresetId;
+      }>,
+    ) {
+      const project = state.items.find(p => p.id === action.payload.projectId);
+      if (!project) {
+        return;
+      }
+      const loc = findClipLocation(project, action.payload.clipId);
+      if (!loc || loc.track.isLocked) {
+        return;
+      }
+      const avgSpeed = getSpeedRampAverageMultiplier(action.payload.speedRamp);
+      pushHistorySnapshot(state, project);
+      const prevSpeed = loc.clip.playbackSpeed || 1;
+      const speedRatio = prevSpeed / avgSpeed;
+      const sourceSpanMs = Math.max(
+        MIN_CLIP_DURATION_MS,
+        loc.clip.sourceEndMs - loc.clip.sourceStartMs,
+      );
+      const nextDurationMs = Math.max(
+        MIN_CLIP_DURATION_MS,
+        Math.round(sourceSpanMs / avgSpeed),
+      );
+      loc.clip.speedRamp = action.payload.speedRamp;
+      loc.clip.playbackSpeed = avgSpeed;
+      loc.clip.timelineDurationMs = nextDurationMs;
+      loc.clip.fadeInMs = Math.min(loc.clip.fadeInMs, nextDurationMs);
+      loc.clip.fadeOutMs = Math.min(loc.clip.fadeOutMs, nextDurationMs);
+      loc.clip.keyframes = loc.clip.keyframes.map(kf => ({
+        ...kf,
+        timeMs: Math.min(
+          nextDurationMs,
+          Math.max(0, Math.round(kf.timeMs * speedRatio)),
+        ),
+      }));
+      resolveVideoTrackOverlaps(loc.track);
+      recalculateTimelineDuration(project);
+    },
+    setAudioClipBeatMarkers(
+      state,
+      action: PayloadAction<{
+        projectId: string;
+        clipId: string;
+        beatMarkersMs: number[];
+      }>,
+    ) {
+      const project = state.items.find(p => p.id === action.payload.projectId);
+      if (!project) {
+        return;
+      }
+      const loc = findClipLocation(project, action.payload.clipId);
+      if (!loc || loc.track.isLocked) {
+        return;
+      }
+      pushHistorySnapshot(state, project);
+      loc.clip.beatMarkersMs = action.payload.beatMarkersMs
+        .map(ms => Math.max(0, Math.round(ms)))
+        .filter(ms => ms <= loc.clip.timelineDurationMs);
+      project.updatedAt = Date.now();
+    },
+    freezeFrameAtPlayhead(
+      state,
+      action: PayloadAction<{
+        projectId: string;
+        clipId: string;
+        playheadMs: number;
+        freezeClipId?: string;
+        freezeDurationMs?: number;
+        frameThumbnailUri?: string | null;
+      }>,
+    ) {
+      const project = state.items.find(p => p.id === action.payload.projectId);
+      if (!project) {
+        return;
+      }
+      const loc = findClipLocation(project, action.payload.clipId);
+      if (!loc || loc.track.isLocked || loc.track.type !== 'video') {
+        return;
+      }
+      const clip = loc.clip;
+      const freezeDur = Math.max(
+        MIN_CLIP_DURATION_MS,
+        Math.round(action.payload.freezeDurationMs ?? 2500),
+      );
+      const localOffsetMs = Math.max(
+        0,
+        Math.min(clip.timelineDurationMs, Math.round(action.payload.playheadMs - clip.timelineStartMs)),
+      );
+      const thumb = action.payload.frameThumbnailUri ?? clip.thumbnailUri ?? null;
+      const freezeClip: TimelineClip = {
+        id: action.payload.freezeClipId ?? generateId('frz'),
+        trackId: loc.track.id,
+        type: 'image',
+        mediaSourceUri: thumb ?? clip.mediaSourceUri,
+        displayName: `Freeze · ${clip.displayName}`,
+        thumbnailUri: thumb,
+        timelineStartMs: clip.timelineStartMs + localOffsetMs,
+        timelineDurationMs: freezeDur,
+        sourceStartMs: 0,
+        sourceEndMs: freezeDur,
+        playbackSpeed: 1,
+        speedRamp: 'none',
+        volume: 0,
+        isMuted: true,
+        fadeInMs: 0,
+        fadeOutMs: 0,
+        opacity: clip.opacity,
+        transform: JSON.parse(JSON.stringify(clip.transform)),
+        colorGrading: clip.colorGrading
+          ? { ...clip.colorGrading }
+          : undefined,
+        effects: clip.effects.map(e => ({
+          ...e,
+          id: generateId('fx'),
+          params: { ...e.params },
+        })),
+        transitionIn: null,
+        transitionOut: null,
+        textStyle: null,
+        keyframes: [],
+      };
+
+      pushHistorySnapshot(state, project);
+
+      const canSplitAroundFreeze =
+        localOffsetMs >= MIN_CLIP_DURATION_MS &&
+        clip.timelineDurationMs - localOffsetMs >= MIN_CLIP_DURATION_MS;
+
+      if (canSplitAroundFreeze) {
+        const splitSourceMs =
+          clip.sourceStartMs + Math.round(localOffsetMs * clip.playbackSpeed);
+        const afterDurationMs = clip.timelineDurationMs - localOffsetMs;
+        const afterClip: TimelineClip = {
+          ...(JSON.parse(JSON.stringify(clip)) as TimelineClip),
+          id: generateId('clip'),
+          timelineStartMs: clip.timelineStartMs + localOffsetMs + freezeDur,
+          timelineDurationMs: afterDurationMs,
+          sourceStartMs: splitSourceMs,
+          sourceEndMs: clip.sourceEndMs,
+          transitionIn: null,
+          keyframes: clip.keyframes
+            .filter(kf => kf.timeMs >= localOffsetMs)
+            .map(kf => ({
+              ...kf,
+              id: generateId('kf'),
+              timeMs: kf.timeMs - localOffsetMs,
+            })),
+        };
+        clip.timelineDurationMs = localOffsetMs;
+        clip.sourceEndMs = splitSourceMs;
+        clip.transitionOut = null;
+        clip.keyframes = clip.keyframes.filter(kf => kf.timeMs <= localOffsetMs);
+        loc.track.clips.splice(loc.clipIndex + 1, 0, freezeClip, afterClip);
+      } else if (localOffsetMs < MIN_CLIP_DURATION_MS) {
+        loc.track.clips.splice(loc.clipIndex, 0, freezeClip);
+      } else {
+        loc.track.clips.splice(loc.clipIndex + 1, 0, freezeClip);
+      }
+
+      reflowPrimaryVideoTrack(loc.track);
+      recalculateTimelineDuration(project);
+    },
+    attachClipThumbnailUri(
+      state,
+      action: PayloadAction<{
+        projectId: string;
+        clipId: string;
+        thumbnailUri: string;
+      }>,
+    ) {
+      const project = state.items.find(p => p.id === action.payload.projectId);
+      if (!project || !action.payload.thumbnailUri) {
+        return;
+      }
+      const loc = findClipLocation(project, action.payload.clipId);
+      if (!loc) {
+        return;
+      }
+      loc.clip.thumbnailUri = action.payload.thumbnailUri;
+      if (loc.clip.type === 'image') {
+        loc.clip.mediaSourceUri = action.payload.thumbnailUri;
+      }
+      project.updatedAt = Date.now();
     },
     updateClipVolume(
       state,
@@ -1164,6 +1356,7 @@ const projectsSlice = createSlice({
       state,
       action: PayloadAction<{
         projectId: string;
+        clipId?: string;
         title: string;
         startMs: number;
         durationMs: number;
@@ -1238,7 +1431,7 @@ const projectsSlice = createSlice({
       );
 
       audioTrack.clips.push({
-        id: generateId('aud'),
+        id: action.payload.clipId ?? generateId('aud'),
         trackId: audioTrack.id,
         type: 'audio',
         mediaSourceUri: action.payload.sourceUri ?? null,
@@ -1263,6 +1456,25 @@ const projectsSlice = createSlice({
       });
       project.status = 'active';
       recalculateTimelineDuration(project);
+    },
+    attachClipMediaSourceUri(
+      state,
+      action: PayloadAction<{
+        projectId: string;
+        clipId: string;
+        sourceUri: string;
+      }>,
+    ) {
+      const project = state.items.find(p => p.id === action.payload.projectId);
+      if (!project || !action.payload.sourceUri) {
+        return;
+      }
+      const loc = findClipLocation(project, action.payload.clipId);
+      if (!loc) {
+        return;
+      }
+      loc.clip.mediaSourceUri = action.payload.sourceUri;
+      project.updatedAt = Date.now();
     },
     setAllVideoAudioMuted(
       state,
@@ -1597,6 +1809,51 @@ const projectsSlice = createSlice({
       };
       project.updatedAt = Date.now();
     },
+    updateClipTransform(
+      state,
+      action: PayloadAction<{
+        projectId: string;
+        clipId: string;
+        position?: Vec2;
+        scale?: number;
+        rotationDeg?: number;
+      }>,
+    ) {
+      const project = state.items.find(p => p.id === action.payload.projectId);
+      if (!project) {
+        return;
+      }
+      const loc = findClipLocation(project, action.payload.clipId);
+      if (!loc || loc.track.isLocked) {
+        return;
+      }
+      pushHistorySnapshot(state, project, `xform:${action.payload.clipId}`);
+      if (action.payload.position) {
+        loc.clip.transform.position = {
+          x: Number(
+            Math.max(-0.65, Math.min(0.65, action.payload.position.x)).toFixed(
+              3,
+            ),
+          ),
+          y: Number(
+            Math.max(-0.65, Math.min(0.65, action.payload.position.y)).toFixed(
+              3,
+            ),
+          ),
+        };
+      }
+      if (action.payload.scale !== undefined) {
+        loc.clip.transform.scale = Number(
+          Math.max(0.2, Math.min(4.0, action.payload.scale)).toFixed(2),
+        );
+      }
+      if (action.payload.rotationDeg !== undefined) {
+        const raw = Math.round(action.payload.rotationDeg);
+        const norm360 = ((raw % 360) + 360) % 360;
+        loc.clip.transform.rotationDeg = norm360 === 360 ? 0 : norm360;
+      }
+      project.updatedAt = Date.now();
+    },
     updateClipCrop(
       state,
       action: PayloadAction<{
@@ -1921,7 +2178,13 @@ const projectsSlice = createSlice({
           Array.isArray(project.timeline.tracks) &&
           !existingIds.has(project.id)
         ) {
-          merged.push(project);
+          // Normalize previously saved projects so audio clips stay fitted within
+          // video timeline dimensions on reopen.
+          const normalized = JSON.parse(JSON.stringify(project)) as Project;
+          const preservedUpdatedAt = normalized.updatedAt;
+          recalculateTimelineDuration(normalized);
+          normalized.updatedAt = preservedUpdatedAt;
+          merged.push(normalized);
           existingIds.add(project.id);
         }
       }
@@ -1943,6 +2206,10 @@ export const {
   trimClip,
   setClipTrimRange,
   updateClipSpeed,
+  updateClipSpeedRamp,
+  setAudioClipBeatMarkers,
+  freezeFrameAtPlayhead,
+  attachClipThumbnailUri,
   updateClipVolume,
   toggleClipMute,
   rotateClipBy90,
@@ -1957,6 +2224,7 @@ export const {
   updateTextOverlayClip,
   addStickerOverlay,
   addAudioTrackClip,
+  attachClipMediaSourceUri,
   setAllVideoAudioMuted,
   setAllVideoAudioVolume,
   syncAllTrackVolumes,
@@ -1973,6 +2241,7 @@ export const {
   toggleClipFlip,
   updateClipScale,
   updateClipPosition,
+  updateClipTransform,
   updateClipCrop,
   toggleClipReverse,
   updateClipOpacity,

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -60,6 +60,7 @@ export function MediaPickerScreen({ navigation, route }: Props) {
   const [selectedItems, setSelectedItems] = useState<DeviceMediaItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const loadRequestIdRef = useRef(0);
 
   const numColumns = width >= 640 ? 4 : 3;
   const gridTileSize = useMemo(() => {
@@ -86,12 +87,17 @@ export function MediaPickerScreen({ navigation, route }: Props) {
       return;
     }
 
+    const requestId = loadRequestIdRef.current + 1;
+    loadRequestIdRef.current = requestId;
     setIsLoading(true);
     setErrorMessage(null);
 
     try {
       if (activeTab === 'albums' && !activeAlbum) {
         const fetchedAlbums = await queryDeviceAlbums();
+        if (loadRequestIdRef.current !== requestId) {
+          return;
+        }
         const filteredAlbums = searchQuery.trim()
           ? fetchedAlbums.filter(album =>
               album.name
@@ -113,16 +119,24 @@ export function MediaPickerScreen({ navigation, route }: Props) {
           searchQuery,
           limit: 250,
         });
+        if (loadRequestIdRef.current !== requestId) {
+          return;
+        }
         setMediaItems(fetched);
       }
     } catch (err) {
+      if (loadRequestIdRef.current !== requestId) {
+        return;
+      }
       setErrorMessage(
         err instanceof Error
           ? err.message
           : 'Unable to load media from your device.',
       );
     } finally {
-      setIsLoading(false);
+      if (loadRequestIdRef.current === requestId) {
+        setIsLoading(false);
+      }
     }
   }, [activeAlbum, activeTab, permissionState, searchQuery, sortBy]);
 

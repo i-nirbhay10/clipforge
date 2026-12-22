@@ -29,6 +29,7 @@ interface AudioLibraryBrowserProps {
   sortBy: AudioSortOption;
   featuredTracks: readonly AudioCatalogTrack[];
   tracks: readonly AudioCatalogTrack[];
+  addedTrackTitles?: ReadonlySet<string>;
   previewTrackId: string | null;
   isPreviewPlaying: boolean;
   onChangeSearch: (value: string) => void;
@@ -53,6 +54,7 @@ export function AudioLibraryBrowser({
   sortBy,
   featuredTracks,
   tracks,
+  addedTrackTitles,
   previewTrackId,
   isPreviewPlaying,
   onChangeSearch,
@@ -164,7 +166,7 @@ export function AudioLibraryBrowser({
       <FlashList
         data={listTracks}
         keyExtractor={item => item.id}
-        extraData={`${previewTrackId ?? ''}:${isPreviewPlaying}`}
+        extraData={`${previewTrackId ?? ''}:${isPreviewPlaying}:${addedTrackTitles?.size ?? 0}`}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={
@@ -201,6 +203,7 @@ export function AudioLibraryBrowser({
                   {featuredTracks.map(item => {
                     const isThisPlaying =
                       previewTrackId === item.id && isPreviewPlaying;
+                    const isAdded = Boolean(addedTrackTitles?.has(item.title));
                     return (
                       <View
                         key={item.id}
@@ -270,12 +273,33 @@ export function AudioLibraryBrowser({
                             <Pressable
                               testID={`audio-use-track-${item.id}`}
                               accessibilityRole="button"
+                              accessibilityLabel={
+                                isAdded
+                                  ? `Add another copy of ${item.title}`
+                                  : `Use ${item.title}`
+                              }
                               onPress={() => {
                                 triggerHapticImpact();
                                 onUseTrack(item);
                               }}
-                              style={styles.trendingUsePill}>
-                              <Text style={styles.trendingUseText}>+ Use</Text>
+                              style={[
+                                styles.trendingUsePill,
+                                isAdded && styles.trendingUsePillAdded,
+                              ]}>
+                              {isAdded ? (
+                                <AppIcon
+                                  name="check"
+                                  size={10}
+                                  color={colors.onPrimary}
+                                />
+                              ) : null}
+                              <Text
+                                style={[
+                                  styles.trendingUseText,
+                                  isAdded && styles.trendingUseTextAdded,
+                                ]}>
+                                {isAdded ? 'Added' : '+ Use'}
+                              </Text>
                             </Pressable>
                           </View>
                         </View>
@@ -307,6 +331,7 @@ export function AudioLibraryBrowser({
         renderItem={({ item }) => {
           const isActivePreview = previewTrackId === item.id;
           const isThisPlaying = isActivePreview && isPreviewPlaying;
+          const isAdded = Boolean(addedTrackTitles?.has(item.title));
 
           return (
             <View
@@ -341,8 +366,13 @@ export function AudioLibraryBrowser({
                 </View>
               </Pressable>
 
-              {/* Title, Artist, Popularity & License Pill */}
-              <View style={styles.trackInfo}>
+              {/* Title, Artist, Popularity & License Pill (tapping body auditions track) */}
+              <Pressable
+                onPress={() => {
+                  triggerHapticSelection();
+                  onPreviewTrack(item);
+                }}
+                style={styles.trackInfo}>
                 <View style={styles.titleRow}>
                   <Text numberOfLines={1} style={styles.trackTitle}>
                     {item.title}
@@ -378,7 +408,7 @@ export function AudioLibraryBrowser({
                     <Text style={styles.ccBadgeText}>{item.license.badge}</Text>
                   </Pressable>
                 </View>
-              </View>
+              </Pressable>
 
               {/* Cut Portion + Instant Add Buttons */}
               <View style={styles.actionGroup}>
@@ -407,17 +437,39 @@ export function AudioLibraryBrowser({
                 <Pressable
                   testID={`audio-use-track-${item.id}`}
                   accessibilityRole="button"
+                  accessibilityLabel={
+                    isAdded
+                      ? `Add another copy of ${item.title}`
+                      : `Use ${item.title}`
+                  }
                   onPress={() => {
                     triggerHapticImpact();
                     onUseTrack(item);
                   }}
                   style={({ pressed }) => [
                     styles.useButton,
+                    isAdded && styles.useButtonAdded,
                     pressed && styles.btnPressed,
                   ]}>
-                  <StudioGradient preset="accent" direction="diagonal" />
-                  <AppIcon name="plus" size={12} color={colors.textOnAccent} />
-                  <Text style={styles.useButtonText}>Use</Text>
+                  {!isAdded ? (
+                    <StudioGradient preset="accent" direction="diagonal" />
+                  ) : null}
+                  <AppIcon
+                    name={isAdded ? 'check' : 'plus'}
+                    size={12}
+                    color={
+                      isAdded
+                        ? colors.onSecondaryContainer
+                        : colors.textOnAccent
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.useButtonText,
+                      isAdded && styles.useButtonTextAdded,
+                    ]}>
+                    {isAdded ? 'Added' : 'Use'}
+                  </Text>
                 </Pressable>
               </View>
             </View>
@@ -628,16 +680,25 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   trendingUsePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     paddingHorizontal: 8,
     paddingVertical: 2.5,
     borderRadius: radii.pill,
     backgroundColor: '#FFFFFF',
+  },
+  trendingUsePillAdded: {
+    backgroundColor: colors.primary,
   },
   trendingUseText: {
     ...typography.caption,
     fontSize: 10,
     fontWeight: '700',
     color: colors.primary,
+  },
+  trendingUseTextAdded: {
+    color: colors.onPrimary,
   },
   listContent: {
     paddingTop: 2,
@@ -760,6 +821,11 @@ const styles = StyleSheet.create({
     gap: 3,
     overflow: 'hidden',
   },
+  useButtonAdded: {
+    backgroundColor: colors.secondaryContainer,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+  },
   btnPressed: {
     opacity: 0.82,
   },
@@ -768,6 +834,9 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: colors.textOnAccent,
+  },
+  useButtonTextAdded: {
+    color: colors.onSecondaryContainer,
   },
   emptyBox: {
     paddingVertical: spacing.lg,

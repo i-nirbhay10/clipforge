@@ -231,7 +231,7 @@ class CliporaMediaModule(
       promise: Promise,
   ) {
     ioExecutor.execute {
-      val safeCount = frameCount.coerceIn(1, 8)
+      val safeCount = frameCount.coerceIn(1, 16)
       val safeStart = startMs.toLong().coerceAtLeast(0L)
       val safeEnd = endMs.toLong().coerceAtLeast(safeStart + 250L)
       val span = (safeEnd - safeStart).coerceAtLeast(250L)
@@ -243,22 +243,24 @@ class CliporaMediaModule(
             }
           }
 
+      // Sample evenly inside the clip span (offset half a step from edges for cleaner frames)
       val timestamps =
           List(safeCount) { idx ->
-            if (safeCount == 1) {
-              safeStart + span / 2L
-            } else {
-              // Quantize to 250ms buckets for high disk-cache hit rate across trims
-              val raw = safeStart + (span * idx) / (safeCount - 1)
-              (raw / 250L) * 250L
-            }
+            val raw =
+                if (safeCount == 1) {
+                  safeStart + span / 2L
+                } else {
+                  safeStart + ((span * (idx * 2L + 1L)) / (safeCount * 2L))
+                }
+            // Quantize to 200ms buckets for high disk-cache hit rate across zooms/trims
+            ((raw.coerceIn(safeStart, safeEnd)) / 200L) * 200L
           }
 
       val resultUris = arrayOfNulls<String>(safeCount)
       val missingIndices = mutableListOf<Int>()
 
       for (i in 0 until safeCount) {
-        val cacheKey = sha256("${uriString}_fs_${timestamps[i]}")
+        val cacheKey = sha256("${uriString}_fs2_${timestamps[i]}")
         val outFile = File(thumbDir, "$cacheKey.jpg")
         if (outFile.exists() && outFile.length() > 0) {
           resultUris[i] = Uri.fromFile(outFile).toString()
@@ -269,23 +271,25 @@ class CliporaMediaModule(
 
       if (missingIndices.isNotEmpty()) {
         val retriever = MediaMetadataRetriever()
+        // Use exact-frame decoding when spacing is <= 3.5s so short clips don't repeat one I-frame
+        val stepMs = span / safeCount.toLong()
+        val preferredOption =
+            if (stepMs <= 3500L) {
+              MediaMetadataRetriever.OPTION_CLOSEST
+            } else {
+              MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            }
         try {
           retriever.setDataSource(reactContext, Uri.parse(uriString))
           for (i in missingIndices) {
             val tMs = timestamps[i]
-            val cacheKey = sha256("${uriString}_fs_$tMs")
+            val cacheKey = sha256("${uriString}_fs2_$tMs")
             val outFile = File(thumbDir, "$cacheKey.jpg")
-            val bmp =
-                try {
-                  retriever.getScaledFrameAtTime(
-                      tMs * 1000L,
-                      MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                      180,
-                      180,
-                  )
-                } catch (_: Exception) {
-                  null
-                }
+            if (outFile.exists() && outFile.length() > 0) {
+              resultUris[i] = Uri.fromFile(outFile).toString()
+              continue
+            }
+            val bmp = decodeScaledFilmstripFrame(retriever, tMs * 1000L, preferredOption)
             if (bmp != null) {
               FileOutputStream(outFile).use { stream ->
                 bmp.compress(Bitmap.CompressFormat.JPEG, 72, stream)
@@ -305,6 +309,24 @@ class CliporaMediaModule(
         }
       }
 
+      // Fill any single missing slot from nearest decoded neighbor to keep slot alignment
+      var lastValid: String? = null
+      for (i in 0 until safeCount) {
+        if (resultUris[i] != null) {
+          lastValid = resultUris[i]
+        } else if (lastValid != null) {
+          resultUris[i] = lastValid
+        }
+      }
+      var nextValid: String? = null
+      for (i in (safeCount - 1) downTo 0) {
+        if (resultUris[i] != null) {
+          nextValid = resultUris[i]
+        } else if (nextValid != null) {
+          resultUris[i] = nextValid
+        }
+      }
+
       val output = Arguments.createArray()
       for (uri in resultUris) {
         if (uri != null) {
@@ -312,6 +334,58 @@ class CliporaMediaModule(
         }
       }
       promise.resolve(output)
+    }
+  }
+
+  private fun decodeScaledFilmstripFrame(
+      retriever: MediaMetadataRetriever,
+      timeUs: Long,
+      preferredOption: Int,
+  ): Bitmap? {
+    val safeUs = timeUs.coerceAtLeast(0L)
+    val scaled =
+        try {
+          retriever.getScaledFrameAtTime(safeUs, preferredOption, 144, 144)
+        } catch (_: Exception) {
+          null
+        }
+    if (scaled != null) {
+      return scaled
+    }
+    if (preferredOption != MediaMetadataRetriever.OPTION_CLOSEST_SYNC) {
+      val syncScaled =
+          try {
+            retriever.getScaledFrameAtTime(
+                safeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                144,
+                144,
+            )
+          } catch (_: Exception) {
+            null
+          }
+      if (syncScaled != null) {
+        return syncScaled
+      }
+    }
+    val raw =
+        try {
+          retriever.getFrameAtTime(safeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } catch (_: Exception) {
+          null
+        } ?: return null
+    return try {
+      val maxDim = maxOf(raw.width, raw.height).coerceAtLeast(1)
+      val ratio = (144f / maxDim.toFloat()).coerceAtMost(1f)
+      val dstW = (raw.width * ratio).toInt().coerceAtLeast(16)
+      val dstH = (raw.height * ratio).toInt().coerceAtLeast(16)
+      val resized = Bitmap.createScaledBitmap(raw, dstW, dstH, true)
+      if (resized !== raw) {
+        raw.recycle()
+      }
+      resized
+    } catch (_: Exception) {
+      raw
     }
   }
 

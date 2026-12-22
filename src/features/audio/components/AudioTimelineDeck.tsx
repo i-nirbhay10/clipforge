@@ -15,6 +15,7 @@ import { useAudioWaveform } from '../hooks/useAudioWaveform';
 
 interface AudioDeckClipItemProps {
   clip: TimelineClip;
+  videoEndMs: number;
   isSelected: boolean;
   onSelect: (clipId: string) => void;
   onDelete?: (clipId: string) => void;
@@ -22,16 +23,18 @@ interface AudioDeckClipItemProps {
 
 const AudioDeckClipItem = React.memo(function AudioDeckClipItemImpl({
   clip,
+  videoEndMs,
   isSelected,
   onSelect,
   onDelete,
 }: AudioDeckClipItemProps) {
   const peaks = useAudioWaveform(clip.mediaSourceUri, Boolean(clip.mediaSourceUri));
   const left = 28 + (clip.timelineStartMs / 1000) * PIXELS_PER_SEC;
-  const width = Math.max(
-    78,
-    (clip.timelineDurationMs / 1000) * PIXELS_PER_SEC,
-  );
+  const rawWidth = (clip.timelineDurationMs / 1000) * PIXELS_PER_SEC;
+  const maxRightPx =
+    videoEndMs > 0 ? 28 + (videoEndMs / 1000) * PIXELS_PER_SEC : Number.POSITIVE_INFINITY;
+  const maxAllowedWidth = Math.max(24, maxRightPx - left);
+  const width = Math.min(maxAllowedWidth, Math.max(40, rawWidth));
 
   return (
     <Pressable
@@ -44,7 +47,7 @@ const AudioDeckClipItem = React.memo(function AudioDeckClipItemImpl({
       ]}>
       <AudioWaveformBar
         seedKey={clip.id}
-        width={width - 12}
+        width={Math.max(16, width - 12)}
         height={34}
         muted={clip.isMuted}
         peaks={peaks}
@@ -142,7 +145,17 @@ export const AudioTimelineDeck = React.memo(function AudioTimelineDeckImpl({
   const [isExpanded, setIsExpanded] = useState(true);
   const expandProgress = useSharedValue(1);
   const audioLayers = assignAudioLayers(audioClips);
-  const deckContentHeight = REF_LANE_H + audioLayers.length * AUDIO_LANE_H + 6;
+  // Keep visible deck height constant (1 audio lane height) when adding multiple
+  // audio layers so the Audio Studio timeline never expands or pushes controls.
+  const visibleDeckHeight = REF_LANE_H + AUDIO_LANE_H + 6;
+  const needsVerticalLayerScroll = audioLayers.length > 1;
+
+  const videoEndMs = videoClips.reduce(
+    (maxEnd, clip) =>
+      Math.max(maxEnd, clip.timelineStartMs + clip.timelineDurationMs),
+    0,
+  );
+  const effectiveDurationMs = videoEndMs > 0 ? videoEndMs : totalDurationMs;
 
   const handleToggle = useCallback(() => {
     triggerHapticSelection();
@@ -157,7 +170,7 @@ export const AudioTimelineDeck = React.memo(function AudioTimelineDeckImpl({
   }, [expandProgress]);
 
   const drawerStyle = useAnimatedStyle(() => ({
-    height: expandProgress.value * deckContentHeight,
+    height: expandProgress.value * visibleDeckHeight,
     opacity: expandProgress.value,
   }));
 
@@ -166,8 +179,8 @@ export const AudioTimelineDeck = React.memo(function AudioTimelineDeckImpl({
   }));
 
   const laneWidth = Math.max(
-    320,
-    Math.ceil(Math.max(totalDurationMs, 10_000) / 1000) * PIXELS_PER_SEC + 60,
+    240,
+    28 + (Math.max(effectiveDurationMs, 1000) / 1000) * PIXELS_PER_SEC + 28,
   );
 
   return (
@@ -215,7 +228,7 @@ export const AudioTimelineDeck = React.memo(function AudioTimelineDeckImpl({
             </Pressable>
           ) : null}
           <Text style={styles.totalMeta}>
-            {formatTimecode(totalDurationMs)}
+            {formatTimecode(effectiveDurationMs)}
           </Text>
         </View>
       </View>
@@ -224,66 +237,72 @@ export const AudioTimelineDeck = React.memo(function AudioTimelineDeckImpl({
         pointerEvents={isExpanded ? 'auto' : 'none'}
         style={[styles.animatedDrawer, drawerStyle]}>
         <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.scrollContent}>
-          <View style={{ width: laneWidth }}>
-            {/* Reference video strip for visual synchronization */}
-            <View style={styles.refLane}>
-              <View style={styles.laneIconBadge}>
-                <AppIcon name="film" size={12} color={colors.textSecondary} />
+          scrollEnabled={needsVerticalLayerScroll}
+          showsVerticalScrollIndicator={false}
+          nestedScrollEnabled>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.scrollContent}>
+            <View style={{ width: laneWidth }}>
+              {/* Reference video strip for visual synchronization */}
+              <View style={styles.refLane}>
+                <View style={styles.laneIconBadge}>
+                  <AppIcon name="film" size={12} color={colors.textSecondary} />
+                </View>
+                {videoClips.map(clip => {
+                  const left =
+                    28 + (clip.timelineStartMs / 1000) * PIXELS_PER_SEC;
+                  const width = Math.max(
+                    24,
+                    (clip.timelineDurationMs / 1000) * PIXELS_PER_SEC,
+                  );
+                  return (
+                    <View
+                      key={clip.id}
+                      style={[styles.videoRefBlock, { left, width }]}>
+                      <Text numberOfLines={1} style={styles.videoRefText}>
+                        {clip.displayName}
+                      </Text>
+                    </View>
+                  );
+                })}
               </View>
-              {videoClips.map(clip => {
-                const left =
-                  28 + (clip.timelineStartMs / 1000) * PIXELS_PER_SEC;
-                const width = Math.max(
-                  40,
-                  (clip.timelineDurationMs / 1000) * PIXELS_PER_SEC,
-                );
-                return (
-                  <View
-                    key={clip.id}
-                    style={[styles.videoRefBlock, { left, width }]}>
-                    <Text numberOfLines={1} style={styles.videoRefText}>
-                      {clip.displayName}
+
+              {/* Multi-layer Audio Waveform Tracks (A1, A2, A3) */}
+              {audioClips.length === 0 ? (
+                <View style={styles.audioLane}>
+                  <View style={styles.laneIconBadge}>
+                    <AppIcon name="audio" size={12} color={colors.success} />
+                  </View>
+                  <View style={styles.emptyLane}>
+                    <Text style={styles.emptyLaneText}>
+                      Tap Play to preview trending tracks, or + Use to layer
+                      music, SFX, or voiceover
                     </Text>
                   </View>
-                );
-              })}
-            </View>
-
-            {/* Multi-layer Audio Waveform Tracks (A1, A2, A3) */}
-            {audioClips.length === 0 ? (
-              <View style={styles.audioLane}>
-                <View style={styles.laneIconBadge}>
-                  <AppIcon name="audio" size={12} color={colors.success} />
                 </View>
-                <View style={styles.emptyLane}>
-                  <Text style={styles.emptyLaneText}>
-                    Tap Play to preview trending tracks, or + Use to layer
-                    music, SFX, or voiceover
-                  </Text>
-                </View>
-              </View>
-            ) : (
-              audioLayers.map((layerClips, layerIdx) => (
-                <View key={`audio-layer-${layerIdx}`} style={styles.audioLane}>
-                  <View style={styles.laneIconBadge}>
-                    <Text style={styles.layerTagText}>A{layerIdx + 1}</Text>
+              ) : (
+                audioLayers.map((layerClips, layerIdx) => (
+                  <View key={`audio-layer-${layerIdx}`} style={styles.audioLane}>
+                    <View style={styles.laneIconBadge}>
+                      <Text style={styles.layerTagText}>A{layerIdx + 1}</Text>
+                    </View>
+                    {layerClips.map(clip => (
+                      <AudioDeckClipItem
+                        key={clip.id}
+                        clip={clip}
+                        videoEndMs={videoEndMs}
+                        isSelected={clip.id === selectedAudioClipId}
+                        onSelect={onSelectAudioClip}
+                        onDelete={onDeleteAudioClip}
+                      />
+                    ))}
                   </View>
-                  {layerClips.map(clip => (
-                    <AudioDeckClipItem
-                      key={clip.id}
-                      clip={clip}
-                      isSelected={clip.id === selectedAudioClipId}
-                      onSelect={onSelectAudioClip}
-                      onDelete={onDeleteAudioClip}
-                    />
-                  ))}
-                </View>
-              ))
-            )}
-          </View>
+                ))
+              )}
+            </View>
+          </ScrollView>
         </ScrollView>
       </Animated.View>
     </View>

@@ -103,27 +103,38 @@ export async function runNativeProjectExport(params: {
     .flatMap(track => track.clips);
 
   const overlays = [...textClips, ...overlayClips]
-    .filter(clip => Boolean(clip.textStyle?.content?.trim()))
+    .filter(
+      clip =>
+        Boolean(clip.textStyle?.content?.trim()) ||
+        (clip.type === 'image' &&
+          Boolean(clip.mediaSourceUri || clip.thumbnailUri)),
+    )
     .map(clip => ({
       id: clip.id,
       type: clip.type,
+      uri: clip.mediaSourceUri ?? clip.thumbnailUri ?? null,
+      stickerCategory: clip.stickerCategory ?? null,
       timelineStartMs: clip.timelineStartMs,
       timelineDurationMs: clip.timelineDurationMs,
       positionX: clip.transform.position.x,
       positionY: clip.transform.position.y,
+      scale: clip.transform.scale,
+      opacity: clip.opacity,
       rotationDeg: clip.transform.rotationDeg,
-      textStyle: {
-        content: clip.textStyle?.content ?? clip.displayName,
-        fontFamily: clip.textStyle?.fontFamily ?? 'System',
-        fontSize: clip.textStyle?.fontSize ?? 24,
-        color: clip.textStyle?.color ?? '#FFFFFF',
-        backgroundColor: clip.textStyle?.backgroundColor ?? null,
-        strokeColor: clip.textStyle?.strokeColor ?? null,
-        strokeWidth: clip.textStyle?.strokeWidth ?? 0,
-        alignment: clip.textStyle?.alignment ?? 'center',
-        isBold: Boolean(clip.textStyle?.isBold),
-        isItalic: Boolean(clip.textStyle?.isItalic),
-      },
+      textStyle: clip.textStyle
+        ? {
+            content: clip.textStyle.content ?? clip.displayName,
+            fontFamily: clip.textStyle.fontFamily ?? 'System',
+            fontSize: clip.textStyle.fontSize ?? 24,
+            color: clip.textStyle.color ?? '#FFFFFF',
+            backgroundColor: clip.textStyle.backgroundColor ?? null,
+            strokeColor: clip.textStyle.strokeColor ?? null,
+            strokeWidth: clip.textStyle.strokeWidth ?? 0,
+            alignment: clip.textStyle.alignment ?? 'center',
+            isBold: Boolean(clip.textStyle.isBold),
+            isItalic: Boolean(clip.textStyle.isItalic),
+          }
+        : null,
     }));
 
   const config = {

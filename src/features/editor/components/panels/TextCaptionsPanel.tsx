@@ -157,11 +157,16 @@ export const TextCaptionsPanel = React.memo(function TextCaptionsPanelImpl({
         </Pressable>
       ) : null}
 
-      {/* Visual Text Templates (one-tap styled preview cards) */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={panelStyles.horizontalRow}>
+      {/* Visual Text Templates & Typography */}
+      <View style={panelStyles.sectionGroup}>
+        <View style={panelStyles.sectionEyebrowRow}>
+          <Text style={panelStyles.sectionEyebrow}>Presets &amp; Typeface</Text>
+          <Text style={panelStyles.sectionHint}>1-tap styled drop</Text>
+        </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={panelStyles.horizontalRow}>
         {TEXT_TEMPLATES.map(tpl => (
           <Pressable
             key={tpl.id}
@@ -227,11 +232,14 @@ export const TextCaptionsPanel = React.memo(function TextCaptionsPanelImpl({
             </Pressable>
           );
         })}
-      </ScrollView>
+        </ScrollView>
+      </View>
 
       {/* Color Swatches Row */}
-      <View style={styles.controlsRow}>
-        <View style={panelStyles.swatchRow}>
+      <View style={panelStyles.sectionGroup}>
+        <Text style={panelStyles.sectionEyebrow}>Text Color</Text>
+        <View style={styles.controlsRow}>
+          <View style={panelStyles.swatchRow}>
           {TEXT_COLORS.map(swatch => {
             const active = swatch === color;
             return (
@@ -258,14 +266,17 @@ export const TextCaptionsPanel = React.memo(function TextCaptionsPanelImpl({
               </Pressable>
             );
           })}
+          </View>
         </View>
       </View>
 
       {/* Visual Animated Text Motion Strip */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={panelStyles.horizontalRow}>
+      <View style={panelStyles.sectionGroup}>
+        <Text style={panelStyles.sectionEyebrow}>Entrance Motion</Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={panelStyles.horizontalRow}>
         {TEXT_ANIMS.map(a => {
           const active = animation === a.id;
           return (
@@ -289,7 +300,8 @@ export const TextCaptionsPanel = React.memo(function TextCaptionsPanelImpl({
             </Pressable>
           );
         })}
-      </ScrollView>
+        </ScrollView>
+      </View>
 
       <Pressable
         testID={`open-text-studio-${mode}`}
@@ -306,8 +318,8 @@ export const TextCaptionsPanel = React.memo(function TextCaptionsPanelImpl({
           />
           <Text style={panelStyles.studioLinkText}>
             {isCaption
-              ? 'Open Subtitle & Captions Studio'
-              : 'Open Full Text Styling Studio'}
+              ? 'Edit Timed Subtitle List'
+              : 'Fine-Tune Stroke, Shadow & Layout'}
           </Text>
         </View>
         <AppIcon

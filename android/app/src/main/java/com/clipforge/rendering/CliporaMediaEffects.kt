@@ -1,13 +1,18 @@
 package com.clipforge.rendering
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -104,8 +109,9 @@ class VolumeFadeAudioProcessor(
 }
 
 /**
- * Timed bitmap overlay for Media3 Transformer that renders styled text/stickers
- * exclusively inside [startUs, endUs] at the clip's normalized position & rotation.
+ * Timed bitmap overlay for Media3 Transformer that renders styled text, stickers,
+ * or PiP images exclusively inside [startUs, endUs] at normalized position, scale,
+ * opacity, and rotation.
  */
 @OptIn(UnstableApi::class)
 class TimedTextBitmapOverlay(
@@ -115,20 +121,27 @@ class TimedTextBitmapOverlay(
     private val ndcX: Float,
     private val ndcY: Float,
     private val rotationDeg: Float,
+    private val scale: Float = 1f,
+    private val opacity: Float = 1f,
 ) : BitmapOverlay() {
+
+  private val safeScale = scale.coerceIn(0.2f, 3.0f)
+  private val safeAlpha = opacity.coerceIn(0f, 1f)
 
   private val visibleSettings: OverlaySettings =
       OverlaySettings.Builder()
           .setOverlayFrameAnchor(0f, 0f)
           .setBackgroundFrameAnchor(ndcX, ndcY)
+          .setScale(safeScale, safeScale)
           .setRotationDegrees(-rotationDeg)
-          .setAlphaScale(1f)
+          .setAlphaScale(safeAlpha)
           .build()
 
   private val hiddenSettings: OverlaySettings =
       OverlaySettings.Builder()
           .setOverlayFrameAnchor(0f, 0f)
           .setBackgroundFrameAnchor(ndcX, ndcY)
+          .setScale(safeScale, safeScale)
           .setRotationDegrees(-rotationDeg)
           .setAlphaScale(0f)
           .build()
@@ -354,9 +367,17 @@ object CliporaMediaEffects {
       val fxW = (targetHeight * 9 / 16).coerceIn(360, 1080)
       val fxH = targetHeight.coerceIn(480, 1920)
       when (effectId) {
-        "cinematic" -> {
+        "cinematic", "cinema" -> {
           val bmp = createCinematicLetterboxBitmap(fxW, fxH)
           effects.add(OverlayEffect(listOf(StaticFullFrameOverlay(bmp, ek))))
+        }
+        "vignette" -> {
+          val bmp = createVignetteBitmap(fxW, fxH)
+          effects.add(OverlayEffect(listOf(StaticFullFrameOverlay(bmp, 0.72f * ek))))
+        }
+        "glow" -> {
+          val bmp = createGlowBorderBitmap(fxW, fxH)
+          effects.add(OverlayEffect(listOf(StaticFullFrameOverlay(bmp, 0.65f * ek))))
         }
         "vhs" -> {
           val bmp = createVhsScanlineBitmap(fxW, fxH)
@@ -385,7 +406,47 @@ object CliporaMediaEffects {
     return effects
   }
 
+  /**
+   * Maps fine-grained color grading sliders (exposure, contrast, saturation, warmth in [-1, 1])
+   * into real GPU Media3 effects so exported MP4s match live preview adjustments.
+   */
+  fun buildColorGradingEffects(colorGrading: JSONObject?): List<Effect> {
+    if (colorGrading == null) {
+      return emptyList()
+    }
+    val effects = mutableListOf<Effect>()
+    val exposure = colorGrading.optDouble("exposure", 0.0).toFloat().coerceIn(-1f, 1f)
+    val contrast = colorGrading.optDouble("contrast", 0.0).toFloat().coerceIn(-1f, 1f)
+    val saturation = colorGrading.optDouble("saturation", 0.0).toFloat().coerceIn(-1f, 1f)
+    val warmth = colorGrading.optDouble("warmth", 0.0).toFloat().coerceIn(-1f, 1f)
+
+    if (kotlin.math.abs(exposure) > 0.02f || kotlin.math.abs(saturation) > 0.02f) {
+      val hsl = HslAdjustment.Builder()
+      if (kotlin.math.abs(exposure) > 0.02f) {
+        hsl.adjustLightness((exposure * 38f).coerceIn(-60f, 60f))
+      }
+      if (kotlin.math.abs(saturation) > 0.02f) {
+        hsl.adjustSaturation((saturation * 75f).coerceIn(-100f, 100f))
+      }
+      effects.add(hsl.build())
+    }
+    if (kotlin.math.abs(contrast) > 0.02f) {
+      effects.add(Contrast((contrast * 0.45f).coerceIn(-0.8f, 0.8f)))
+    }
+    if (kotlin.math.abs(warmth) > 0.02f) {
+      effects.add(
+          RgbAdjustment.Builder()
+              .setRedScale((1f + warmth * 0.22f).coerceIn(0.65f, 1.35f))
+              .setGreenScale((1f + warmth * 0.04f).coerceIn(0.85f, 1.15f))
+              .setBlueScale((1f - warmth * 0.22f).coerceIn(0.65f, 1.35f))
+              .build(),
+      )
+    }
+    return effects
+  }
+
   fun buildTextAndStickerOverlays(
+      context: Context,
       overlaysJson: org.json.JSONArray?,
       targetHeight: Int,
   ): List<TextureOverlay> {
@@ -397,22 +458,45 @@ object CliporaMediaEffects {
 
     for (i in 0 until overlaysJson.length()) {
       val item = overlaysJson.optJSONObject(i) ?: continue
+      val overlayType = item.optString("type", "text")
+      val startMs = item.optLong("timelineStartMs", 0L).coerceAtLeast(0L)
+      val durationMs = item.optLong("timelineDurationMs", 3000L).coerceAtLeast(300L)
+      val posX = item.optDouble("positionX", 0.0).toFloat()
+      val posY = item.optDouble("positionY", 0.0).toFloat()
+      val rotationDeg = item.optDouble("rotationDeg", 0.0).toFloat()
+      val scale = item.optDouble("scale", 1.0).toFloat().coerceIn(0.25f, 3.0f)
+      val opacity = item.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f)
+      val ndcX = (posX * 2f).coerceIn(-0.92f, 0.92f)
+      val ndcY = (-posY * 2f).coerceIn(-0.92f, 0.92f)
+
+      if (overlayType == "image") {
+        val uriStr = item.optString("uri", "")
+        if (uriStr.isBlank()) {
+          continue
+        }
+        val pipBmp = decodePipImageBitmap(context, uriStr, targetHeight, scale) ?: continue
+        result.add(
+            TimedTextBitmapOverlay(
+                bitmap = pipBmp,
+                startUs = startMs * 1000L,
+                endUs = (startMs + durationMs) * 1000L,
+                ndcX = ndcX,
+                ndcY = ndcY,
+                rotationDeg = rotationDeg,
+                scale = 1f,
+                opacity = opacity,
+            ),
+        )
+        continue
+      }
+
       val style = item.optJSONObject("textStyle") ?: continue
       val content = style.optString("content", "").trim()
       if (content.isBlank()) {
         continue
       }
 
-      val startMs = item.optLong("timelineStartMs", 0L).coerceAtLeast(0L)
-      val durationMs = item.optLong("timelineDurationMs", 3000L).coerceAtLeast(300L)
-      val posX = item.optDouble("positionX", 0.0).toFloat()
-      val posY = item.optDouble("positionY", 0.0).toFloat()
-      val rotationDeg = item.optDouble("rotationDeg", 0.0).toFloat()
-
       val bitmap = renderTextBitmap(style, scaleFactor)
-      val ndcX = (posX * 2f).coerceIn(-0.9f, 0.9f)
-      val ndcY = (-posY * 2f).coerceIn(-0.9f, 0.9f)
-
       result.add(
           TimedTextBitmapOverlay(
               bitmap = bitmap,
@@ -421,11 +505,73 @@ object CliporaMediaEffects {
               ndcX = ndcX,
               ndcY = ndcY,
               rotationDeg = rotationDeg,
+              scale = scale,
+              opacity = opacity,
           ),
       )
     }
 
     return result
+  }
+
+  private fun decodePipImageBitmap(
+      context: Context,
+      uriString: String,
+      targetHeight: Int,
+      scale: Float,
+  ): Bitmap? {
+    val safeScale = scale.coerceIn(0.24f, 0.78f)
+    val targetW = (targetHeight * 0.56f * safeScale).roundToInt().coerceIn(96, 720)
+    val targetH = (targetW * 1.25f).roundToInt().coerceIn(120, 900)
+    val raw =
+        try {
+          val uri = Uri.parse(uriString)
+          context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream)
+          }
+        } catch (_: Exception) {
+          null
+        } ?: return null
+
+    return try {
+      val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+      val canvas = Canvas(out)
+      val radius = (targetW * 0.08f).coerceIn(8f, 28f)
+      val rect = RectF(0f, 0f, targetW.toFloat(), targetH.toFloat())
+      val clipPath = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+
+      canvas.save()
+      canvas.clipPath(clipPath)
+      val srcRatio = raw.width.toFloat() / raw.height.coerceAtLeast(1).toFloat()
+      val dstRatio = targetW.toFloat() / targetH.toFloat()
+      val drawRect =
+          if (srcRatio > dstRatio) {
+            val scaledW = targetH * srcRatio
+            val left = (targetW - scaledW) / 2f
+            RectF(left, 0f, left + scaledW, targetH.toFloat())
+          } else {
+            val scaledH = targetW / srcRatio
+            val top = (targetH - scaledH) / 2f
+            RectF(0f, top, targetW.toFloat(), top + scaledH)
+          }
+      canvas.drawBitmap(raw, null, drawRect, Paint(Paint.FILTER_BITMAP_FLAG))
+      canvas.restore()
+
+      val borderPaint =
+          Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(225, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = (targetW * 0.015f).coerceIn(2f, 5f)
+          }
+      canvas.drawRoundRect(rect, radius, radius, borderPaint)
+      raw.recycle()
+      out
+    } catch (_: Exception) {
+      if (!raw.isRecycled) {
+        raw.recycle()
+      }
+      null
+    }
   }
 
   private fun renderTextBitmap(style: JSONObject, scaleFactor: Float): Bitmap {
@@ -608,6 +754,52 @@ object CliporaMediaEffects {
     canvas.drawRect(0f, h * 0.22f, w.toFloat(), h * 0.235f, pink)
     canvas.drawRect(0f, h * 0.48f, w.toFloat(), h * 0.492f, cyan)
     canvas.drawRect(0f, h * 0.74f, w.toFloat(), h * 0.758f, pink)
+    return bmp
+  }
+
+  private fun createVignetteBitmap(w: Int, h: Int): Bitmap {
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = w / 2f
+    val cy = h / 2f
+    val radius = maxOf(w, h) * 0.68f
+    val paint =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          shader =
+              RadialGradient(
+                  cx,
+                  cy,
+                  radius,
+                  intArrayOf(
+                      Color.TRANSPARENT,
+                      Color.argb(40, 0, 0, 0),
+                      Color.argb(190, 0, 0, 0),
+                  ),
+                  floatArrayOf(0.45f, 0.78f, 1f),
+                  Shader.TileMode.CLAMP,
+              )
+        }
+    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+    return bmp
+  }
+
+  private fun createGlowBorderBitmap(w: Int, h: Int): Bitmap {
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val strokeW = (minOf(w, h) * 0.03f).coerceIn(8f, 24f)
+    val paint =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = Color.argb(165, 255, 183, 77)
+          style = Paint.Style.STROKE
+          strokeWidth = strokeW
+        }
+    canvas.drawRect(
+        strokeW / 2f,
+        strokeW / 2f,
+        w - strokeW / 2f,
+        h - strokeW / 2f,
+        paint,
+    )
     return bmp
   }
 }

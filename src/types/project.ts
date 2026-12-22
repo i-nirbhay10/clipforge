@@ -19,6 +19,20 @@ export type MaskShape =
 export type StickerCategory = 'emoji' | 'animated' | 'gif' | 'custom';
 export type StickerMotion = 'none' | 'bounce' | 'pulse' | 'spin' | 'float';
 
+export type SpeedRampPresetId =
+  | 'none'
+  | 'montage'
+  | 'hero'
+  | 'bullet'
+  | 'jumpCut'
+  | 'flashIn'
+  | 'flashOut';
+
+export interface SpeedRampPoint {
+  t: number; // 0..1 normalized position along clip
+  speed: number; // 0.25..4.0 playback speed multiplier
+}
+
 export interface Vec2 {
   x: number;
   y: number;
@@ -124,6 +138,8 @@ export interface TimelineClip {
   sourceStartMs: number;
   sourceEndMs: number;
   playbackSpeed: number;
+  speedRamp?: SpeedRampPresetId;
+  beatMarkersMs?: number[];
   isReversed?: boolean;
   volume: number;
   isMuted: boolean;

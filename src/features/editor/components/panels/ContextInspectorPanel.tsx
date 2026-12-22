@@ -155,6 +155,29 @@ const ACTION_TITLES: Partial<Record<ContextActionId, string>> = {
   'transition-duration': 'Transition Duration',
 };
 
+const ACTION_SUBTITLES: Partial<Record<ContextActionId, string>> = {
+  'audio-trim': 'Shorten or extend the start and end points of this audio layer.',
+  'audio-volume': 'Balance output gain from silent up to 150% boost.',
+  'audio-fade': 'Smoothly ramp audio in at the start and out at the end.',
+  'audio-fx': 'Shape vocal or soundtrack tone with studio acoustics.',
+  'text-font': 'Switch typeface personality for the selected title.',
+  'text-size': 'Adjust typography scale for crisp mobile readability.',
+  'text-color': 'Pick a high-contrast foreground color.',
+  'text-align': 'Align multi-line text left, centered, or right.',
+  'text-style': 'Toggle bold, italic, and backdrop pill styling.',
+  'text-animate': 'Choose how this text enters the frame.',
+  'overlay-resize': 'Adjust scale here or pinch directly on the preview.',
+  'overlay-rotate': 'Rotate in 90° steps or use two fingers for 360° control.',
+  'overlay-opacity': 'Blend this overlay smoothly into the scene below.',
+  'overlay-position': 'Snap to a preset anchor or drag freely on canvas.',
+  'overlay-animate': 'Add playful entrance or looping motion.',
+  'fx-intensity': 'Dial back or amplify the active visual treatment.',
+  'fx-duration': 'Control how long this effect stays visible.',
+  'fx-adjust': 'Balance exposure, contrast, warmth, and saturation.',
+  'transition-preset': 'Pick how the incoming clip blends across the cut.',
+  'transition-duration': 'Set how quickly the scene transition completes.',
+};
+
 export const ContextInspectorPanel = React.memo(
   function ContextInspectorPanelImpl({
     action,
@@ -223,7 +246,8 @@ export const ContextInspectorPanel = React.memo(
         testID={`context-inspector-${action}`}
         closeButtonTestID="context-inspector-close"
         title={title}
-        subtitle={clip.displayName}
+        subtitle={ACTION_SUBTITLES[action]}
+        badge={clip.displayName}
         icon={contextIcon}
         onDismiss={onClose}>
         <View>

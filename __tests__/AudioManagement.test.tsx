@@ -143,6 +143,126 @@ describe('Independent Original & Added Audio Management', () => {
     expect(getAudioClips().every(c => c.volume === 1.2)).toBe(true);
   });
 
+  it('supports instant 1-tap quick trending music add directly inside Editor Audio & Mix modal with 1-step Undo', async () => {
+    const store = configureStore({
+      reducer: { projects: projectsReducer },
+    });
+
+    const created = store.dispatch(
+      createProjectFromMedia({
+        name: 'Quick Music Flow',
+        mediaItems: [
+          {
+            uri: 'content://media/external/video/media/303',
+            displayName: 'sunset_drive.mp4',
+            mediaType: 'video',
+            durationMs: 11_000,
+            width: 1080,
+            height: 1920,
+          },
+        ],
+      }),
+    );
+
+    const projectId = created.payload.id;
+    const navigation = { navigate: jest.fn(), goBack: jest.fn() } as never;
+    const route = {
+      key: 'Editor-QuickMusic-1',
+      name: 'Editor',
+      params: { projectId },
+    } as never;
+
+    let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+    await ReactTestRenderer.act(() => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <EditorScreen navigation={navigation} route={route} />
+        </Provider>,
+      );
+    });
+
+    const root = tree!.root;
+
+    // Open Audio & Mix modal
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'editor-tool-audio' }).props.onPress();
+    });
+
+    // Quick Trending strip is immediately available without leaving Editor
+    expect(root.findByProps({ testID: 'audio-quick-picks' })).toBeDefined();
+
+    // 1-tap Add inserts the track immediately, fitted to the 11s video duration
+    await ReactTestRenderer.act(() => {
+      root
+        .findByProps({ testID: 'quick-music-add-mus_midnight_pulse' })
+        .props.onPress();
+    });
+
+    const addedClips =
+      store
+        .getState()
+        .projects.items[0]!.timeline.tracks.find(t => t.type === 'audio')
+        ?.clips ?? [];
+    expect(addedClips).toHaveLength(1);
+    expect(addedClips[0]?.displayName).toBe('Midnight Pulse');
+    expect(addedClips[0]?.timelineDurationMs).toBe(11_000);
+    expect(store.getState().projects.items[0]!.durationMs).toBe(11_000);
+    expect(
+      root.findByProps({ testID: 'editor-audio-added-toast' }),
+    ).toBeDefined();
+
+    // Front remove options are visible: Quick Trending remove button + timeline front audio rail delete (not in top bar)
+    expect(
+      root.findByProps({ testID: 'quick-music-remove-mus_midnight_pulse' }),
+    ).toBeDefined();
+    expect(
+      root.findByProps({ testID: 'timeline-audio-delete' }),
+    ).toBeDefined();
+    expect(
+      root.findAllByProps({ testID: 'timeline-quick-delete' }),
+    ).toHaveLength(0);
+
+    // 1-tap remove via front audio rail deletes the audio clip without touching the video track
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'timeline-audio-delete' }).props.onPress();
+    });
+    expect(
+      store
+        .getState()
+        .projects.items[0]!.timeline.tracks.find(t => t.type === 'audio')
+        ?.clips ?? [],
+    ).toHaveLength(0);
+    expect(
+      store.getState().projects.items[0]!.timeline.tracks[0]!.clips,
+    ).toHaveLength(1);
+
+    // Undo restores the audio track, then 1-tap remove directly from Quick Trending card removes it again
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'editor-audio-removed-undo' }).props.onPress();
+    });
+    expect(
+      store
+        .getState()
+        .projects.items[0]!.timeline.tracks.find(t => t.type === 'audio')
+        ?.clips ?? [],
+    ).toHaveLength(1);
+    await ReactTestRenderer.act(() => {
+      root
+        .findByProps({ testID: 'quick-music-remove-mus_midnight_pulse' })
+        .props.onPress();
+    });
+    expect(
+      store
+        .getState()
+        .projects.items[0]!.timeline.tracks.find(t => t.type === 'audio')
+        ?.clips ?? [],
+    ).toHaveLength(0);
+
+    await ReactTestRenderer.act(() => {
+      tree?.unmount();
+    });
+  });
+
   it('exposes independent Original Audio and Added Audio controls with per-track deletion and Undo toast in EditorScreen', async () => {
     const store = configureStore({
       reducer: { projects: projectsReducer },
@@ -204,8 +324,10 @@ describe('Independent Original & Added Audio Management', () => {
       root.findByProps({ testID: 'editor-tool-audio' }).props.onPress();
     });
 
-    // Both independent sections render simultaneously with volume sync enabled by default
-    expect(root.findByProps({ testID: 'audio-original-section' })).toBeDefined();
+    // Original audio section is removed from Audio & Mix modal; Added Audio section & Vol Sync toggle render cleanly
+    expect(
+      root.findAllByProps({ testID: 'audio-original-section' }),
+    ).toHaveLength(0);
     expect(root.findByProps({ testID: 'audio-added-section' })).toBeDefined();
     expect(
       root.findByProps({ testID: 'audio-volume-sync-toggle' }).props
@@ -218,10 +340,10 @@ describe('Independent Original & Added Audio Management', () => {
         .clips[0]!.volume,
     ).toBe(MAX_TRACK_VOLUME);
 
-    // Changing video volume while Vol Synced updates BOTH video and audio tracks
+    // Changing added audio volume while Vol Synced updates BOTH video and audio tracks
     await ReactTestRenderer.act(() => {
       root
-        .findByProps({ testID: 'original-audio-volume-slider' })
+        .findByProps({ testID: 'added-audio-volume-slider' })
         .props.onChange(1.25);
     });
     expect(
@@ -234,9 +356,9 @@ describe('Independent Original & Added Audio Management', () => {
         .clips[0]!.volume,
     ).toBe(1.25);
 
-    // Mute original video audio -> added audio stays unmuted
+    // Mute original video audio via timeline video track control -> added audio stays unmuted
     await ReactTestRenderer.act(() => {
-      root.findByProps({ testID: 'audio-toggle-mute' }).props.onPress();
+      root.findByProps({ testID: 'timeline-video-mute-toggle' }).props.onPress();
     });
     expect(
       store.getState().projects.items[0]!.timeline.tracks[0]!.clips[0]!.isMuted,
