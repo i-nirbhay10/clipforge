@@ -18,7 +18,6 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -30,7 +29,15 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.clipforge.rendering.AudioFxPcmProcessor
+import com.clipforge.rendering.ClipTransformMatrixEffect
+import com.clipforge.rendering.CliporaMaskRenderer
 import com.clipforge.rendering.CliporaMediaEffects
+import com.clipforge.rendering.DuckingAudioProcessor
+import com.clipforge.rendering.KeyframeTrackEvaluator
+import com.clipforge.rendering.SpeedRampProvider
+import com.clipforge.rendering.StaticFullFrameOverlay
+import com.clipforge.rendering.TransitionTintOverlay
 import com.clipforge.rendering.VolumeFadeAudioProcessor
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -150,12 +157,18 @@ class CliporaExportModule(
 
       try {
         val root = JSONObject(configJson)
-        val targetHeight = root.optInt("targetHeight", 1080).coerceIn(480, 2160)
+        val aspectRatioStr = root.optString("aspectRatio", "9:16")
+        val targetShortSide = root.optInt("targetHeight", 1080).coerceIn(480, 2160)
+        val (outputWidth, outputHeight) =
+            resolveExportDimensions(aspectRatioStr, targetShortSide)
         val targetFrameRate = root.optInt("frameRate", 30).coerceIn(24, 60)
         val bitrateMbps = root.optDouble("bitrateMbps", 10.0).coerceIn(2.0, 50.0)
+        val exportCodec = root.optString("codec", "h264").lowercase()
+        val audioOnly = root.optBoolean("audioOnly", false)
         val clipsArray = root.optJSONArray("clips")
         val overlaysArray = root.optJSONArray("overlays")
         val audioClipsArray = root.optJSONArray("audioClips")
+        val duckWindows = parseDuckingWindows(root.optJSONArray("duckingWindows"))
 
         val editedItems = mutableListOf<EditedMediaItem>()
         var totalVideoDurationMs = 0L
@@ -171,20 +184,30 @@ class CliporaExportModule(
             val endMs = clip.optLong("sourceEndMs", 0L)
             val timelineDurationMs = clip.optLong("timelineDurationMs", 3000L).coerceAtLeast(400L)
             val speed = clip.optDouble("playbackSpeed", 1.0).toFloat().coerceIn(0.25f, 4.0f)
+            val speedRamp = clip.optString("speedRamp", "none")
             val volume = clip.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1.5f)
             val isMuted = clip.optBoolean("isMuted", false) || volume <= 0.001f
             val fadeInMs = clip.optLong("fadeInMs", 0L).coerceAtLeast(0L)
             val fadeOutMs = clip.optLong("fadeOutMs", 0L).coerceAtLeast(0L)
+            val positionX = clip.optDouble("positionX", 0.0).toFloat()
+            val positionY = clip.optDouble("positionY", 0.0).toFloat()
             val rotationDeg = clip.optInt("rotationDeg", 0)
-            val scale = clip.optDouble("scale", 1.0).toFloat().coerceIn(0.25f, 3.0f)
+            val scale = clip.optDouble("scale", 1.0).toFloat().coerceIn(0.2f, 4.0f)
             val flipH = clip.optBoolean("flipH", false)
             val flipV = clip.optBoolean("flipV", false)
             val colorGradingObj = clip.optJSONObject("colorGrading")
+            val maskObj = clip.optJSONObject("mask")
+            val transitionObj = clip.optJSONObject("transitionIn")
+            val clipKeyframes = KeyframeTrackEvaluator.parseKeyframes(clip.optJSONArray("keyframes"))
             val mediaType = clip.optString("type", "video")
             val filterId = clip.optString("filterId", "none")
             val filterIntensity = clip.optDouble("filterIntensity", 0.0).toFloat()
             val effectId = clip.optString("effectId", "none")
             val effectIntensity = clip.optDouble("effectIntensity", 0.0).toFloat()
+            val audioFxId = clip.optString("audioFx", "none")
+
+            val transitionType = transitionObj?.optString("type", "none") ?: "none"
+            val transitionDurationMs = transitionObj?.optLong("durationMs", 0L)?.coerceAtLeast(0L) ?: 0L
 
             val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(uriStr))
             if (mediaType == "video" && endMs > startMs) {
@@ -196,24 +219,47 @@ class CliporaExportModule(
               )
             }
 
-            val videoEffects = mutableListOf<Effect>(Presentation.createForHeight(targetHeight))
-            val hasTransform =
+            val videoEffects =
+                mutableListOf<Effect>(
+                    Presentation.createForWidthAndHeight(
+                        outputWidth,
+                        outputHeight,
+                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
+                    ),
+                )
+            val hasMatrixTransform =
                 rotationDeg != 0 ||
                     kotlin.math.abs(scale - 1.0f) > 0.02f ||
+                    kotlin.math.abs(positionX) > 0.005f ||
+                    kotlin.math.abs(positionY) > 0.005f ||
                     flipH ||
-                    flipV
-            if (hasTransform) {
-              val sx = scale * (if (flipH) -1f else 1f)
-              val sy = scale * (if (flipV) -1f else 1f)
+                    flipV ||
+                    clipKeyframes.isNotEmpty() ||
+                    transitionType in listOf("slideLeft", "zoomIn", "whipBlur", "cube3d")
+            if (hasMatrixTransform) {
               videoEffects.add(
-                  ScaleAndRotateTransformation.Builder()
-                      .setScale(sx, sy)
-                      .setRotationDegrees(rotationDeg.toFloat())
-                      .build(),
+                  ClipTransformMatrixEffect(
+                      basePosX = positionX,
+                      basePosY = positionY,
+                      baseScale = scale,
+                      flipH = flipH,
+                      flipV = flipV,
+                      baseRotationDeg = rotationDeg.toFloat(),
+                      keyframes = clipKeyframes,
+                      transitionType = transitionType,
+                      transitionDurationMs = transitionDurationMs,
+                  ),
               )
             }
-            if (mediaType == "video" && kotlin.math.abs(speed - 1.0f) > 0.02f) {
-              videoEffects.add(SpeedChangeEffect(speed))
+            if (mediaType == "video") {
+              if (speedRamp != "none" && speedRamp.isNotBlank()) {
+                val srcSpanUs = ((endMs - startMs).coerceAtLeast(timelineDurationMs)) * 1000L
+                videoEffects.add(
+                    SpeedChangeEffect(SpeedRampProvider(speedRamp, srcSpanUs, speed)),
+                )
+              } else if (kotlin.math.abs(speed - 1.0f) > 0.02f) {
+                videoEffects.add(SpeedChangeEffect(speed))
+              }
             }
             videoEffects.addAll(
                 CliporaMediaEffects.buildColorGradingEffects(colorGradingObj),
@@ -224,14 +270,60 @@ class CliporaExportModule(
                     filterIntensity = filterIntensity,
                     effectId = effectId,
                     effectIntensity = effectIntensity,
-                    targetHeight = targetHeight,
+                    outputWidth = outputWidth,
+                    outputHeight = outputHeight,
                 ),
             )
+            if (maskObj != null) {
+              val maskShape = maskObj.optString("shape", "none")
+              val maskSize = maskObj.optDouble("size", 0.85).toFloat()
+              val maskBmp =
+                  CliporaMaskRenderer.createMaskOverlayBitmap(
+                      maskShape,
+                      maskSize,
+                      outputWidth,
+                      outputHeight,
+                  )
+              if (maskBmp != null) {
+                videoEffects.add(OverlayEffect(listOf(StaticFullFrameOverlay(maskBmp, 1f))))
+              }
+            }
+            if (transitionDurationMs > 0L) {
+              when (transitionType) {
+                "fade" ->
+                    videoEffects.add(
+                        OverlayEffect(
+                            listOf(
+                                TransitionTintOverlay(
+                                    android.graphics.Color.BLACK,
+                                    transitionDurationMs,
+                                    0.95f,
+                                ),
+                            ),
+                        ),
+                    )
+                "flashWhite" ->
+                    videoEffects.add(
+                        OverlayEffect(
+                            listOf(
+                                TransitionTintOverlay(
+                                    android.graphics.Color.WHITE,
+                                    transitionDurationMs,
+                                    0.88f,
+                                ),
+                            ),
+                        ),
+                    )
+              }
+            }
 
             val audioProcessors = mutableListOf<AudioProcessor>()
             if (!isMuted && mediaType == "video") {
               if (kotlin.math.abs(speed - 1.0f) > 0.02f) {
                 audioProcessors.add(SonicAudioProcessor().apply { setSpeed(speed) })
+              }
+              if (audioFxId != "none" && audioFxId.isNotBlank()) {
+                audioProcessors.add(AudioFxPcmProcessor(audioFxId))
               }
               if (kotlin.math.abs(volume - 1.0f) > 0.02f || fadeInMs > 0L || fadeOutMs > 0L) {
                 audioProcessors.add(
@@ -247,8 +339,9 @@ class CliporaExportModule(
 
             val editedBuilder =
                 EditedMediaItem.Builder(mediaItemBuilder.build())
+                    .setRemoveVideo(audioOnly)
                     .setRemoveAudio(isMuted)
-                    .setEffects(Effects(audioProcessors, videoEffects))
+                    .setEffects(Effects(audioProcessors, if (audioOnly) emptyList() else videoEffects))
 
             if (mediaType == "image") {
               val durUs = timelineDurationMs * 1000L
@@ -271,7 +364,15 @@ class CliporaExportModule(
                 mkdirs()
               }
             }
-        val outFile = File(exportDir, "Clipora_${System.currentTimeMillis()}.mp4")
+        // Auto-prune temp exports older than 24 hours to protect device storage
+        val staleCutoffMs = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        exportDir.listFiles()?.forEach { f ->
+          if (f.isFile && f.lastModified() < staleCutoffMs) {
+            f.delete()
+          }
+        }
+        val fileExt = if (audioOnly) "m4a" else "mp4"
+        val outFile = File(exportDir, "Clipforge_${System.currentTimeMillis()}.$fileExt")
 
         val encoderFactory =
             DefaultEncoderFactory.Builder(reactContext)
@@ -282,11 +383,22 @@ class CliporaExportModule(
                 )
                 .build()
 
-        val transformer =
+        val transformerBuilder =
             Transformer.Builder(reactContext)
                 .setEncoderFactory(encoderFactory)
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
+        if (!audioOnly) {
+          transformerBuilder.setVideoMimeType(
+              if (exportCodec == "hevc" || exportCodec == "h265") {
+                MimeTypes.VIDEO_H265
+              } else {
+                MimeTypes.VIDEO_H264
+              },
+          )
+        }
+
+        val transformer =
+            transformerBuilder
                 .addListener(
                     object : Transformer.Listener {
                       override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -340,22 +452,26 @@ class CliporaExportModule(
         sequences.add(videoSequence)
 
         // Multi-layer audio sequences (up to 3 concurrent tracks: music, SFX, voiceover)
-        val audioSequences = buildAudioSequences(audioClipsArray, totalVideoDurationMs)
+        val audioSequences =
+            buildAudioSequences(audioClipsArray, totalVideoDurationMs, duckWindows)
         for (audioSeq in audioSequences) {
           sequences.add(audioSeq)
         }
 
         val compositionBuilder = Composition.Builder(sequences)
-        val textOverlays =
-            CliporaMediaEffects.buildTextAndStickerOverlays(
-                context = reactContext,
-                overlaysJson = overlaysArray,
-                targetHeight = targetHeight,
+        if (!audioOnly) {
+          val textOverlays =
+              CliporaMediaEffects.buildTextAndStickerOverlays(
+                  context = reactContext,
+                  overlaysJson = overlaysArray,
+                  outputWidth = outputWidth,
+                  outputHeight = outputHeight,
+              )
+          if (textOverlays.isNotEmpty()) {
+            compositionBuilder.setEffects(
+                Effects(emptyList(), listOf(OverlayEffect(textOverlays))),
             )
-        if (textOverlays.isNotEmpty()) {
-          compositionBuilder.setEffects(
-              Effects(emptyList(), listOf(OverlayEffect(textOverlays))),
-          )
+          }
         }
         val composition = compositionBuilder.build()
 
@@ -448,9 +564,40 @@ class CliporaExportModule(
     }
   }
 
+  /**
+   * Computes even-aligned output dimensions matching the project's selected aspect
+   * ratio and resolution tier (where e.g. 1080p = 1080x1920 in 9:16 and 1920x1080 in 16:9).
+   */
+  private fun resolveExportDimensions(aspectRatio: String, shortSide: Int): Pair<Int, Int> {
+    val safeShort = (shortSide.coerceIn(480, 2160) / 2) * 2
+    fun makeEven(value: Double): Int = ((value / 2.0).toInt().coerceAtLeast(120)) * 2
+    return when (aspectRatio) {
+      "16:9" -> Pair(makeEven(safeShort * 16.0 / 9.0), safeShort)
+      "1:1" -> Pair(safeShort, safeShort)
+      "4:5" -> Pair(safeShort, makeEven(safeShort * 5.0 / 4.0))
+      "9:16" -> Pair(safeShort, makeEven(safeShort * 16.0 / 9.0))
+      else -> Pair(safeShort, makeEven(safeShort * 16.0 / 9.0))
+    }
+  }
+
+  private fun parseDuckingWindows(arr: org.json.JSONArray?): List<Pair<Long, Long>> {
+    if (arr == null || arr.length() == 0) return emptyList()
+    val list = ArrayList<Pair<Long, Long>>(arr.length())
+    for (i in 0 until arr.length()) {
+      val item = arr.optJSONObject(i) ?: continue
+      val start = item.optLong("startMs", 0L).coerceAtLeast(0L)
+      val end = item.optLong("endMs", start).coerceAtLeast(start)
+      if (end > start) {
+        list.add(start to end)
+      }
+    }
+    return list
+  }
+
   private fun buildAudioSequences(
       audioClipsArray: org.json.JSONArray?,
       maxTimelineMs: Long,
+      duckWindows: List<Pair<Long, Long>>,
   ): List<EditedMediaItemSequence> {
     if (audioClipsArray == null || audioClipsArray.length() == 0 || maxTimelineMs <= 0L) {
       return emptyList()
@@ -536,6 +683,8 @@ class CliporaExportModule(
         val volume = clip.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1.5f)
         val fadeInMs = clip.optLong("fadeInMs", 0L).coerceAtLeast(0L)
         val fadeOutMs = clip.optLong("fadeOutMs", 0L).coerceAtLeast(0L)
+        val audioFxId = clip.optString("audioFx", "none")
+        val isVoiceover = clip.optBoolean("isVoiceover", false)
 
         val mediaItem =
             MediaItem.Builder()
@@ -551,6 +700,12 @@ class CliporaExportModule(
         val processors = mutableListOf<AudioProcessor>()
         if (kotlin.math.abs(speed - 1.0f) > 0.02f) {
           processors.add(SonicAudioProcessor().apply { setSpeed(speed) })
+        }
+        if (audioFxId != "none" && audioFxId.isNotBlank()) {
+          processors.add(AudioFxPcmProcessor(audioFxId))
+        }
+        if (!isVoiceover && duckWindows.isNotEmpty()) {
+          processors.add(DuckingAudioProcessor(cursorMs, duckWindows))
         }
         if (kotlin.math.abs(volume - 1.0f) > 0.02f || fadeInMs > 0L || fadeOutMs > 0L) {
           processors.add(

@@ -21,6 +21,12 @@ import {
   triggerHapticSelection,
 } from '../../../utils';
 import {
+  CANVAS_ALIGN_X,
+  CANVAS_ALIGN_Y,
+  DEFAULT_LINE_HEIGHT_MULTIPLIER,
+  normalizeSignedAngle,
+} from '../../editor';
+import {
   BACKGROUND_PRESETS,
   FONT_PRESETS,
   OUTLINE_PRESETS,
@@ -42,7 +48,7 @@ interface TextStyleInspectorProps {
   allTextClips: TimelineClip[];
   onSelectTab: (tab: TextInspectorTab) => void;
   onUpdateStyle: (patch: Partial<TextOverlayStyle>) => void;
-  onUpdatePosition: (x: number, y: number) => void;
+  onUpdatePosition: (x?: number, y?: number) => void;
   onUpdateRotation: (rotationDeg: number) => void;
   onSelectSubtitleClip: (clipId: string) => void;
   onEditSubtitleText: (clipId: string, content: string) => void;
@@ -63,7 +69,7 @@ const INSPECTOR_TABS: readonly {
   { id: 'subtitles', label: 'Subtitles', icon: 'captions' },
 ] as const;
 
-const SIZE_PRESETS = [14, 18, 22, 26, 32, 38];
+const SIZE_PRESETS = [14, 18, 22, 26, 32, 42, 56];
 const ROTATION_PRESETS = [-30, -15, 0, 15, 30, 90];
 
 export const TextStyleInspector = React.memo(function TextStyleInspectorImpl({
@@ -331,8 +337,8 @@ export const TextStyleInspector = React.memo(function TextStyleInspectorImpl({
                   label="Size"
                   icon="text"
                   value={style.fontSize}
-                  min={12}
-                  max={54}
+                  min={10}
+                  max={72}
                   step={1}
                   formatValue={v => `${Math.round(v)}px`}
                   onChange={nextSize =>
@@ -346,7 +352,7 @@ export const TextStyleInspector = React.memo(function TextStyleInspectorImpl({
                     onPress={() => {
                       triggerHapticSelection();
                       onUpdateStyle({
-                        fontSize: Math.max(12, style.fontSize - 2),
+                        fontSize: Math.max(10, style.fontSize - 2),
                       });
                     }}
                     style={styles.stepBtn}>
@@ -388,13 +394,63 @@ export const TextStyleInspector = React.memo(function TextStyleInspectorImpl({
                     onPress={() => {
                       triggerHapticSelection();
                       onUpdateStyle({
-                        fontSize: Math.min(54, style.fontSize + 2),
+                        fontSize: Math.min(72, style.fontSize + 2),
                       });
                     }}
                     style={styles.stepBtn}>
                     <AppIcon name="plus" size={14} color={colors.textPrimary} />
                   </Pressable>
                 </View>
+
+                <StudioSlider
+                  testID="text-letter-spacing-slider"
+                  label="Letter Spacing"
+                  icon="text"
+                  value={style.letterSpacing ?? 0}
+                  min={-2}
+                  max={10}
+                  step={0.5}
+                  formatValue={v =>
+                    `${v > 0 ? '+' : ''}${v.toFixed(1).replace(/\.0$/, '')}`
+                  }
+                  presets={[
+                    { label: 'Tight', value: -1 },
+                    { label: '0', value: 0 },
+                    { label: '+3', value: 3 },
+                    { label: '+6', value: 6 },
+                  ]}
+                  onChange={letterSpacing =>
+                    onUpdateStyle({
+                      letterSpacing: Number(letterSpacing.toFixed(1)),
+                    })
+                  }
+                />
+
+                <StudioSlider
+                  testID="text-line-height-slider"
+                  label="Line Height"
+                  icon="list"
+                  value={
+                    style.lineHeightMultiplier ?? DEFAULT_LINE_HEIGHT_MULTIPLIER
+                  }
+                  min={0.9}
+                  max={2.0}
+                  step={0.05}
+                  formatValue={v => `${v.toFixed(2)}×`}
+                  presets={[
+                    { label: '1.0×', value: 1.0 },
+                    { label: '1.24×', value: DEFAULT_LINE_HEIGHT_MULTIPLIER },
+                    { label: '1.5×', value: 1.5 },
+                    { label: '1.8×', value: 1.8 },
+                  ]}
+                  onChange={lineHeightMultiplier =>
+                    onUpdateStyle({
+                      lineHeightMultiplier: Number(
+                        lineHeightMultiplier.toFixed(2),
+                      ),
+                    })
+                  }
+                />
               </View>
             ) : null}
 
@@ -536,56 +592,109 @@ export const TextStyleInspector = React.memo(function TextStyleInspectorImpl({
             {activeTab === 'layout' ? (
               <View style={styles.sectionGap}>
                 <View style={styles.sizeHeader}>
-                  <Text style={styles.fieldLabel}>Quick Position</Text>
+                  <Text style={styles.fieldLabel}>Horizontal Alignment</Text>
                   <Text style={styles.monoVal}>
                     X {Math.round(selectedClip.transform.position.x * 100)}% · Y{' '}
                     {Math.round(selectedClip.transform.position.y * 100)}%
                   </Text>
                 </View>
                 <View style={styles.chipRowWrap}>
-                  <Pressable
-                    testID="pos-top"
-                    onPress={() => {
-                      triggerHapticSelection();
-                      onUpdatePosition(0, -0.32);
-                    }}
-                    style={styles.chip}>
-                    <Text style={styles.chipText}>Top</Text>
-                  </Pressable>
-                  <Pressable
-                    testID="pos-center"
-                    onPress={() => {
-                      triggerHapticSelection();
-                      onUpdatePosition(0, 0);
-                    }}
-                    style={styles.chip}>
-                    <Text style={styles.chipText}>Center</Text>
-                  </Pressable>
-                  <Pressable
-                    testID="pos-bottom"
-                    onPress={() => {
-                      triggerHapticSelection();
-                      onUpdatePosition(0, 0.34);
-                    }}
-                    style={styles.chip}>
-                    <Text style={styles.chipText}>Subtitle Bottom</Text>
-                  </Pressable>
+                  {(
+                    [
+                      { id: 'left', label: 'Left', x: CANVAS_ALIGN_X.left },
+                      {
+                        id: 'center',
+                        label: 'Center',
+                        x: CANVAS_ALIGN_X.center,
+                      },
+                      { id: 'right', label: 'Right', x: CANVAS_ALIGN_X.right },
+                    ] as const
+                  ).map(item => {
+                    const active =
+                      Math.abs(selectedClip.transform.position.x - item.x) <
+                      0.04;
+                    return (
+                      <Pressable
+                        key={item.id}
+                        testID={`pos-h-${item.id}`}
+                        onPress={() => {
+                          triggerHapticSelection();
+                          onUpdatePosition(item.x, undefined);
+                        }}
+                        style={[styles.chip, active && styles.chipActive]}>
+                        {active ? (
+                          <StudioGradient preset="accent" direction="diagonal" />
+                        ) : null}
+                        <Text
+                          style={[
+                            styles.chipText,
+                            active && styles.textOnAccent,
+                          ]}>
+                          {item.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.fieldLabel}>Vertical Alignment</Text>
+                <View style={styles.chipRowWrap}>
+                  {(
+                    [
+                      { id: 'pos-top', label: 'Top', y: CANVAS_ALIGN_Y.top },
+                      {
+                        id: 'pos-center',
+                        label: 'Middle',
+                        y: CANVAS_ALIGN_Y.middle,
+                      },
+                      {
+                        id: 'pos-bottom',
+                        label: 'Bottom',
+                        y: CANVAS_ALIGN_Y.bottom,
+                      },
+                    ] as const
+                  ).map(item => {
+                    const active =
+                      Math.abs(selectedClip.transform.position.y - item.y) <
+                      0.04;
+                    return (
+                      <Pressable
+                        key={item.id}
+                        testID={item.id}
+                        onPress={() => {
+                          triggerHapticSelection();
+                          onUpdatePosition(undefined, item.y);
+                        }}
+                        style={[styles.chip, active && styles.chipActive]}>
+                        {active ? (
+                          <StudioGradient preset="accent" direction="diagonal" />
+                        ) : null}
+                        <Text
+                          style={[
+                            styles.chipText,
+                            active && styles.textOnAccent,
+                          ]}>
+                          {item.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
 
                 <View style={styles.sizeHeader}>
                   <Text style={styles.fieldLabel}>Rotation</Text>
                   <Text testID="text-rotation-value" style={styles.monoVal}>
-                    {selectedClip.transform.rotationDeg}°
+                    {normalizeSignedAngle(selectedClip.transform.rotationDeg)}°
                   </Text>
                 </View>
 
                 <StudioSlider
                   label="Angle"
                   icon="rotate"
-                  value={selectedClip.transform.rotationDeg}
-                  min={-90}
-                  max={90}
-                  step={5}
+                  value={normalizeSignedAngle(selectedClip.transform.rotationDeg)}
+                  min={-180}
+                  max={180}
+                  step={1}
                   formatValue={v => `${Math.round(v)}°`}
                   onChange={deg => onUpdateRotation(Math.round(deg))}
                 />
@@ -595,7 +704,10 @@ export const TextStyleInspector = React.memo(function TextStyleInspectorImpl({
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.chipRow}>
                   {ROTATION_PRESETS.map(deg => {
-                    const active = selectedClip.transform.rotationDeg === deg;
+                    const active =
+                      normalizeSignedAngle(
+                        selectedClip.transform.rotationDeg,
+                      ) === deg;
                     return (
                       <Pressable
                         key={deg}

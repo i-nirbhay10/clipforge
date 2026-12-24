@@ -110,29 +110,36 @@ class VolumeFadeAudioProcessor(
 
 /**
  * Timed bitmap overlay for Media3 Transformer that renders styled text, stickers,
- * or PiP images exclusively inside [startUs, endUs] at normalized position, scale,
- * opacity, and rotation.
+ * or PiP images exclusively inside [startUs, endUs] with per-frame keyframe
+ * interpolation and entrance/loop animation matching the live editor preview.
  */
 @OptIn(UnstableApi::class)
 class TimedTextBitmapOverlay(
     private val bitmap: Bitmap,
     private val startUs: Long,
     private val endUs: Long,
-    private val ndcX: Float,
-    private val ndcY: Float,
+    private val basePosX: Float,
+    private val basePosY: Float,
     private val rotationDeg: Float,
-    private val scale: Float = 1f,
+    private val scaleX: Float = 1f,
+    private val scaleY: Float = scaleX,
     private val opacity: Float = 1f,
+    private val keyframes: List<KeyframePoint> = emptyList(),
+    private val animationId: String = "none",
 ) : BitmapOverlay() {
 
-  private val safeScale = scale.coerceIn(0.2f, 3.0f)
+  private val baseNdcX = (basePosX * 2f).coerceIn(-1.3f, 1.3f)
+  private val baseNdcY = (-basePosY * 2f).coerceIn(-1.3f, 1.3f)
+  private val safeScaleX = scaleX.coerceIn(0.2f, 4.0f)
+  private val safeScaleY = scaleY.coerceIn(0.2f, 4.0f)
   private val safeAlpha = opacity.coerceIn(0f, 1f)
+  private val isDynamic = keyframes.isNotEmpty() || (animationId.isNotBlank() && animationId != "none")
 
-  private val visibleSettings: OverlaySettings =
+  private val staticVisibleSettings: OverlaySettings =
       OverlaySettings.Builder()
           .setOverlayFrameAnchor(0f, 0f)
-          .setBackgroundFrameAnchor(ndcX, ndcY)
-          .setScale(safeScale, safeScale)
+          .setBackgroundFrameAnchor(baseNdcX, baseNdcY)
+          .setScale(safeScaleX, safeScaleY)
           .setRotationDegrees(-rotationDeg)
           .setAlphaScale(safeAlpha)
           .build()
@@ -140,16 +147,51 @@ class TimedTextBitmapOverlay(
   private val hiddenSettings: OverlaySettings =
       OverlaySettings.Builder()
           .setOverlayFrameAnchor(0f, 0f)
-          .setBackgroundFrameAnchor(ndcX, ndcY)
-          .setScale(safeScale, safeScale)
+          .setBackgroundFrameAnchor(baseNdcX, baseNdcY)
+          .setScale(safeScaleX, safeScaleY)
           .setRotationDegrees(-rotationDeg)
           .setAlphaScale(0f)
           .build()
 
   override fun getBitmap(presentationTimeUs: Long): Bitmap = bitmap
 
-  override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
-      if (presentationTimeUs in startUs..endUs) visibleSettings else hiddenSettings
+  override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+    if (presentationTimeUs !in startUs..endUs) {
+      return hiddenSettings
+    }
+    if (!isDynamic) {
+      return staticVisibleSettings
+    }
+
+    val localMs = ((presentationTimeUs - startUs) / 1000L).coerceAtLeast(0L)
+    val kfPosX = KeyframeTrackEvaluator.evaluate(keyframes, "positionX", localMs, basePosX)
+    val kfPosY = KeyframeTrackEvaluator.evaluate(keyframes, "positionY", localMs, basePosY)
+    val kfScaleRatio =
+        if (keyframes.any { it.property == "scale" }) {
+          val baseAvg = ((safeScaleX + safeScaleY) / 2f).coerceAtLeast(0.1f)
+          KeyframeTrackEvaluator.evaluate(keyframes, "scale", localMs, baseAvg) / baseAvg
+        } else {
+          1f
+        }
+    val kfRot = KeyframeTrackEvaluator.evaluate(keyframes, "rotationDeg", localMs, rotationDeg)
+    val kfAlpha = KeyframeTrackEvaluator.evaluate(keyframes, "opacity", localMs, safeAlpha)
+
+    val anim = OverlayAnimationEvaluator.evaluate(animationId, localMs)
+    val finalNdcX = (kfPosX * 2f).coerceIn(-1.3f, 1.3f)
+    val finalNdcY = ((-kfPosY * 2f) + anim.ndcOffsetY).coerceIn(-1.3f, 1.3f)
+    val finalSX = (safeScaleX * kfScaleRatio * anim.scaleMultiplier).coerceIn(0.1f, 4.5f)
+    val finalSY = (safeScaleY * kfScaleRatio * anim.scaleMultiplier).coerceIn(0.1f, 4.5f)
+    val finalRot = kfRot + anim.rotDeltaDeg
+    val finalAlpha = (kfAlpha * anim.alphaMultiplier).coerceIn(0f, 1f)
+
+    return OverlaySettings.Builder()
+        .setOverlayFrameAnchor(0f, 0f)
+        .setBackgroundFrameAnchor(finalNdcX, finalNdcY)
+        .setScale(finalSX, finalSY)
+        .setRotationDegrees(-finalRot)
+        .setAlphaScale(finalAlpha)
+        .build()
+  }
 
   override fun release() {
     super.release()
@@ -163,7 +205,7 @@ class TimedTextBitmapOverlay(
  * Static full-frame GPU bitmap overlay (e.g., cinematic 2.39:1 letterbox, VHS scanlines, light leaks).
  */
 @OptIn(UnstableApi::class)
-private class StaticFullFrameOverlay(
+class StaticFullFrameOverlay(
     private val bitmap: Bitmap,
     private val alpha: Float,
 ) : BitmapOverlay() {
@@ -194,7 +236,8 @@ object CliporaMediaEffects {
       filterIntensity: Float,
       effectId: String,
       effectIntensity: Float,
-      targetHeight: Int,
+      outputWidth: Int,
+      outputHeight: Int,
   ): List<Effect> {
     val effects = mutableListOf<Effect>()
     val k = filterIntensity.coerceIn(0f, 1f)
@@ -364,8 +407,8 @@ object CliporaMediaEffects {
 
     val ek = effectIntensity.coerceIn(0f, 1f)
     if (effectId != "none" && ek > 0.01f) {
-      val fxW = (targetHeight * 9 / 16).coerceIn(360, 1080)
-      val fxH = targetHeight.coerceIn(480, 1920)
+      val fxW = outputWidth.coerceIn(360, 1920)
+      val fxH = outputHeight.coerceIn(360, 1920)
       when (effectId) {
         "cinematic", "cinema" -> {
           val bmp = createCinematicLetterboxBitmap(fxW, fxH)
@@ -448,43 +491,68 @@ object CliporaMediaEffects {
   fun buildTextAndStickerOverlays(
       context: Context,
       overlaysJson: org.json.JSONArray?,
-      targetHeight: Int,
+      outputWidth: Int,
+      outputHeight: Int,
   ): List<TextureOverlay> {
     if (overlaysJson == null || overlaysJson.length() == 0) {
       return emptyList()
     }
     val result = mutableListOf<TextureOverlay>()
-    val scaleFactor = (targetHeight.toFloat() / 640f).coerceIn(0.8f, 3.2f)
+    // Canonical design scale matching InteractiveOverlayNode (`pxPerUnit = canvasH / 360`)
+    val pxPerUnit = (outputHeight.toFloat() / 360f).coerceIn(1.0f, 12.0f)
+    val maxBoxWidthPx = (outputWidth * 0.88f).roundToInt().coerceAtLeast(120)
 
     for (i in 0 until overlaysJson.length()) {
       val item = overlaysJson.optJSONObject(i) ?: continue
       val overlayType = item.optString("type", "text")
+      val stickerCategory =
+          if (item.isNull("stickerCategory")) null else item.optString("stickerCategory", "")
       val startMs = item.optLong("timelineStartMs", 0L).coerceAtLeast(0L)
       val durationMs = item.optLong("timelineDurationMs", 3000L).coerceAtLeast(300L)
       val posX = item.optDouble("positionX", 0.0).toFloat()
       val posY = item.optDouble("positionY", 0.0).toFloat()
       val rotationDeg = item.optDouble("rotationDeg", 0.0).toFloat()
-      val scale = item.optDouble("scale", 1.0).toFloat().coerceIn(0.25f, 3.0f)
+      val scale = item.optDouble("scale", 1.0).toFloat().coerceIn(0.2f, 4.0f)
+      val scaleX = item.optDouble("scaleX", scale.toDouble()).toFloat().coerceIn(0.2f, 4.0f)
+      val scaleY = item.optDouble("scaleY", scale.toDouble()).toFloat().coerceIn(0.2f, 4.0f)
       val opacity = item.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f)
-      val ndcX = (posX * 2f).coerceIn(-0.92f, 0.92f)
-      val ndcY = (-posY * 2f).coerceIn(-0.92f, 0.92f)
+      val keyframes = KeyframeTrackEvaluator.parseKeyframes(item.optJSONArray("keyframes"))
+      val animObj = item.optJSONObject("animation")
+      val stickerMotion = item.optString("stickerMotion", "none")
 
       if (overlayType == "image") {
         val uriStr = item.optString("uri", "")
         if (uriStr.isBlank()) {
           continue
         }
-        val pipBmp = decodePipImageBitmap(context, uriStr, targetHeight, scale) ?: continue
+        val pipRenderSX = scaleX.coerceIn(0.2f, 2.5f)
+        val pipRenderSY = scaleY.coerceIn(0.2f, 2.5f)
+        val pipBmp =
+            decodePipImageBitmap(
+                context,
+                uriStr,
+                outputWidth,
+                outputHeight,
+                pipRenderSX,
+                pipRenderSY,
+            ) ?: continue
+        val pipAnim =
+            animObj?.optString("entrance", "")?.takeIf { it.isNotBlank() && it != "none" }
+                ?: animObj?.optString("loop", "")?.takeIf { it.isNotBlank() && it != "none" }
+                ?: "none"
         result.add(
             TimedTextBitmapOverlay(
                 bitmap = pipBmp,
                 startUs = startMs * 1000L,
                 endUs = (startMs + durationMs) * 1000L,
-                ndcX = ndcX,
-                ndcY = ndcY,
+                basePosX = posX,
+                basePosY = posY,
                 rotationDeg = rotationDeg,
-                scale = 1f,
+                scaleX = (scaleX / pipRenderSX).coerceIn(0.2f, 4.0f),
+                scaleY = (scaleY / pipRenderSY).coerceIn(0.2f, 4.0f),
                 opacity = opacity,
+                keyframes = keyframes,
+                animationId = pipAnim,
             ),
         )
         continue
@@ -496,17 +564,42 @@ object CliporaMediaEffects {
         continue
       }
 
-      val bitmap = renderTextBitmap(style, scaleFactor)
+      val boxWidthNorm =
+          style.optDouble("boxWidthNorm", 0.88).toFloat().coerceIn(0.20f, 0.96f)
+      val itemMaxBoxW = (outputWidth * boxWidthNorm).roundToInt().coerceAtLeast(120)
+
+      // Render bitmap at high effective resolution so enlarged/stretched text stays razor-sharp
+      val renderScale = maxOf(scaleX, scaleY).coerceIn(0.6f, 2.5f)
+      val residualScaleX = (scaleX / renderScale).coerceIn(0.2f, 4.0f)
+      val residualScaleY = (scaleY / renderScale).coerceIn(0.2f, 4.0f)
+
+      val bitmap =
+          renderTextBitmap(
+              style = style,
+              overlayType = overlayType,
+              stickerCategory = stickerCategory,
+              pxPerUnit = pxPerUnit * renderScale,
+              maxBoxWidthPx = (itemMaxBoxW * renderScale).roundToInt().coerceAtLeast(120),
+          )
+      val resolvedAnim =
+          style.optString("animation", "").takeIf { it.isNotBlank() && it != "none" }
+              ?: stickerMotion.takeIf { it.isNotBlank() && it != "none" }
+              ?: animObj?.optString("entrance", "")?.takeIf { it.isNotBlank() && it != "none" }
+              ?: animObj?.optString("loop", "")?.takeIf { it.isNotBlank() && it != "none" }
+              ?: "none"
       result.add(
           TimedTextBitmapOverlay(
               bitmap = bitmap,
               startUs = startMs * 1000L,
               endUs = (startMs + durationMs) * 1000L,
-              ndcX = ndcX,
-              ndcY = ndcY,
+              basePosX = posX,
+              basePosY = posY,
               rotationDeg = rotationDeg,
-              scale = scale,
+              scaleX = residualScaleX,
+              scaleY = residualScaleY,
               opacity = opacity,
+              keyframes = keyframes,
+              animationId = resolvedAnim,
           ),
       )
     }
@@ -517,12 +610,19 @@ object CliporaMediaEffects {
   private fun decodePipImageBitmap(
       context: Context,
       uriString: String,
-      targetHeight: Int,
-      scale: Float,
+      outputWidth: Int,
+      outputHeight: Int,
+      scaleX: Float,
+      scaleY: Float,
   ): Bitmap? {
-    val safeScale = scale.coerceIn(0.24f, 0.78f)
-    val targetW = (targetHeight * 0.56f * safeScale).roundToInt().coerceIn(96, 720)
-    val targetH = (targetW * 1.25f).roundToInt().coerceIn(120, 900)
+    // Matches InteractiveOverlayNode: basePipW = canvasW * 0.44, basePipH = basePipW * 1.25, scaled by (scaleX, scaleY)
+    val safeSX = scaleX.coerceIn(0.2f, 2.5f)
+    val safeSY = scaleY.coerceIn(0.2f, 2.5f)
+    val maxSide = maxOf(outputWidth, outputHeight).coerceAtLeast(480)
+    val basePipW = outputWidth * 0.44f
+    val basePipH = basePipW * 1.25f
+    val targetW = (basePipW * safeSX).roundToInt().coerceIn(72, maxSide)
+    val targetH = (basePipH * safeSY).roundToInt().coerceIn(72, maxSide)
     val raw =
         try {
           val uri = Uri.parse(uriString)
@@ -574,24 +674,59 @@ object CliporaMediaEffects {
     }
   }
 
-  private fun renderTextBitmap(style: JSONObject, scaleFactor: Float): Bitmap {
+  private fun renderTextBitmap(
+      style: JSONObject,
+      overlayType: String,
+      stickerCategory: String?,
+      pxPerUnit: Float,
+      maxBoxWidthPx: Int,
+  ): Bitmap {
     val content = style.optString("content", "Text")
-    val fontSizePx = (style.optDouble("fontSize", 24.0).toFloat() * scaleFactor).coerceIn(18f, 160f)
-    val isBold = style.optBoolean("isBold", false)
+    val isSticker = overlayType == "sticker"
+    val isEmoji = isSticker && stickerCategory == "emoji"
+    val defaultDesignSize =
+        when {
+          isEmoji -> 34f
+          isSticker -> 14f
+          else -> 22f
+        }
+    val designFontSize =
+        if (isSticker) {
+          defaultDesignSize
+        } else {
+          style.optDouble("fontSize", defaultDesignSize.toDouble()).toFloat()
+        }
+    val fontSizePx = (designFontSize * pxPerUnit).coerceIn(14f, 1600f)
+    val isBold = style.optBoolean("isBold", true)
     val isItalic = style.optBoolean("isItalic", false)
     val fontFamily = style.optString("fontFamily", "System")
     val alignmentStr = style.optString("alignment", "center")
     val textColor = parseCssColor(style.optString("color", "#FFFFFF"), Color.WHITE)
-    val bgStr = if (style.isNull("backgroundColor")) null else style.optString("backgroundColor", "")
-    val strokeStr = if (style.isNull("strokeColor")) null else style.optString("strokeColor", "")
-    val strokeWidthPx = (style.optDouble("strokeWidth", 0.0).toFloat() * scaleFactor).coerceAtLeast(0f)
-
-    val baseFamily =
-        when (fontFamily.lowercase()) {
-          "serif" -> Typeface.SERIF
-          "monospace" -> Typeface.MONOSPACE
-          else -> Typeface.SANS_SERIF
+    val rawBg =
+        if (style.isNull("backgroundColor")) "" else style.optString("backgroundColor", "").trim()
+    val hasBg =
+        !isEmoji &&
+            rawBg.isNotBlank() &&
+            !rawBg.equals("transparent", ignoreCase = true)
+    val bgColor =
+        when {
+          hasBg -> parseCssColor(rawBg, Color.argb(220, 20, 21, 23))
+          isSticker && !isEmoji -> Color.parseColor("#005C55")
+          else -> Color.TRANSPARENT
         }
+    val drawBgPill = hasBg || (isSticker && !isEmoji)
+
+    val rawStroke =
+        if (style.isNull("strokeColor")) "" else style.optString("strokeColor", "").trim()
+    val strokeWidthDesign = style.optDouble("strokeWidth", 0.0).toFloat().coerceAtLeast(0f)
+    val hasStroke =
+        !isEmoji &&
+            rawStroke.isNotBlank() &&
+            !rawStroke.equals("transparent", ignoreCase = true) &&
+            strokeWidthDesign > 0.1f
+    val strokeColor = if (hasStroke) parseCssColor(rawStroke, Color.BLACK) else Color.TRANSPARENT
+    val strokeWidthPx = if (hasStroke) (strokeWidthDesign * pxPerUnit).coerceAtLeast(1.5f) else 0f
+
     val tfStyle =
         when {
           isBold && isItalic -> Typeface.BOLD_ITALIC
@@ -599,24 +734,98 @@ object CliporaMediaEffects {
           isItalic -> Typeface.ITALIC
           else -> Typeface.NORMAL
         }
-    val typeface = Typeface.create(baseFamily, tfStyle)
+    val typeface =
+        when (fontFamily.trim().lowercase()) {
+          "serif" -> Typeface.create(Typeface.SERIF, tfStyle)
+          "monospace" -> Typeface.create(Typeface.MONOSPACE, tfStyle)
+          "sans-serif-condensed" -> Typeface.create("sans-serif-condensed", tfStyle)
+          "sans-serif-medium" -> Typeface.create("sans-serif-medium", tfStyle)
+          "sans-serif", "system", "" -> Typeface.create(Typeface.SANS_SERIF, tfStyle)
+          else -> Typeface.create(fontFamily.trim(), tfStyle)
+        }
+
+    val shadowRadius =
+        if (hasStroke) {
+          (strokeWidthPx * 2.2f).coerceAtLeast(3f)
+        } else {
+          (3f * pxPerUnit).coerceAtLeast(2f)
+        }
+    val shadowDy = (1f * pxPerUnit).coerceAtLeast(1f)
+    val shadowColor = if (hasStroke) strokeColor else Color.argb(190, 0, 0, 0)
+
+    val letterSpacingDesign = style.optDouble("letterSpacing", 0.0).toFloat().coerceIn(-4f, 20f)
+    val lineHeightMultiplier =
+        style.optDouble("lineHeightMultiplier", 1.24).toFloat().coerceIn(0.85f, 2.2f)
 
     val textPaint =
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
           color = textColor
           textSize = fontSizePx
           this.typeface = typeface
-          setShadowLayer(4f * scaleFactor, 0f, 2f * scaleFactor, Color.argb(170, 0, 0, 0))
+          if (isSticker && !isEmoji) {
+            letterSpacing = 0.04f
+          } else if (!isSticker && kotlin.math.abs(letterSpacingDesign) > 0.01f) {
+            // Android TextPaint.letterSpacing is in ems; (design / designFontSize) * fontSizePx == design * pxPerUnit
+            letterSpacing = letterSpacingDesign / designFontSize.coerceAtLeast(8f)
+          }
+          setShadowLayer(shadowRadius, 0f, shadowDy, shadowColor)
         }
 
-    val maxLineWidth =
-        content
+    // Match React Native's exact lineHeight = fontSize * lineHeightMultiplier (1.20 for sticker badges)
+    val fm = textPaint.fontMetrics
+    val naturalLineH = (fm.descent - fm.ascent).coerceAtLeast(fontSizePx)
+    val targetLineH = fontSizePx * (if (isSticker) 1.20f else lineHeightMultiplier)
+    val lineSpacingAdd = (targetLineH - naturalLineH).coerceAtLeast(-fontSizePx * 0.25f)
+
+    // Match InteractiveOverlayNode padding & maxWidth (88% of canvas width) exactly
+    val padX =
+        when {
+          drawBgPill -> (10f * pxPerUnit).roundToInt()
+          hasStroke -> (6f * pxPerUnit).roundToInt()
+          else -> (4f * pxPerUnit).roundToInt()
+        }
+    val padY =
+        when {
+          drawBgPill -> (4f * pxPerUnit).roundToInt()
+          hasStroke -> (3f * pxPerUnit).roundToInt()
+          else -> (2f * pxPerUnit).roundToInt()
+        }
+    val strokeMargin = ceil(strokeWidthPx).toInt()
+    val maxInnerTextWidth =
+        (maxBoxWidthPx - (padX + strokeMargin) * 2).coerceAtLeast(ceil(fontSizePx).toInt())
+
+    // Use exact preview-measured line breaks when available so exported line count matches preview 1:1
+    val renderedLinesArr = style.optJSONArray("renderedLines")
+    val previewLines = mutableListOf<String>()
+    if (renderedLinesArr != null && renderedLinesArr.length() > 0) {
+      for (idx in 0 until renderedLinesArr.length()) {
+        previewLines.add(renderedLinesArr.optString(idx, ""))
+      }
+    }
+    val hasExactPreviewLines = previewLines.isNotEmpty()
+    val effectiveContent =
+        if (hasExactPreviewLines) {
+          previewLines.joinToString("\n")
+        } else {
+          content
+        }
+
+    // Use Layout.getDesiredWidth + safety buffer so lines never unexpectedly re-wrap
+    val desiredWidth =
+        effectiveContent
             .split("\n")
-            .maxOfOrNull { line -> textPaint.measureText(line) }
-            ?.coerceAtLeast(fontSizePx)
+            .maxOfOrNull { line -> Layout.getDesiredWidth(line, textPaint) }
+            ?.plus(fontSizePx * (if (isItalic) 0.18f else 0.12f))
             ?: fontSizePx
-    val maxBoxWidth = (640f * scaleFactor).roundToInt().coerceAtLeast(120)
-    val layoutWidth = ceil(maxLineWidth).toInt().coerceIn(40, maxBoxWidth)
+    val maxAllowedWidth =
+        if (hasExactPreviewLines) {
+          maxOf(maxInnerTextWidth, ceil(desiredWidth).toInt())
+              .coerceAtMost((maxBoxWidthPx * 1.12f).roundToInt())
+        } else {
+          maxInnerTextWidth
+        }
+    val layoutWidth =
+        ceil(desiredWidth).toInt().coerceIn(ceil(fontSizePx).toInt(), maxAllowedWidth)
 
     val layoutAlign =
         when (alignmentStr) {
@@ -626,50 +835,82 @@ object CliporaMediaEffects {
         }
 
     val staticLayout =
-        StaticLayout.Builder.obtain(content, 0, content.length, textPaint, layoutWidth)
+        StaticLayout.Builder.obtain(
+                effectiveContent,
+                0,
+                effectiveContent.length,
+                textPaint,
+                layoutWidth,
+            )
             .setAlignment(layoutAlign)
+            .setLineSpacing(lineSpacingAdd, 1.0f)
             .setIncludePad(true)
             .build()
 
-    val padX = (18f * scaleFactor).roundToInt()
-    val padY = (10f * scaleFactor).roundToInt()
-    val strokeMargin = ceil(strokeWidthPx).toInt()
-    val bmpW = (layoutWidth + padX * 2 + strokeMargin * 2).coerceAtLeast(16)
-    val bmpH = (staticLayout.height + padY * 2 + strokeMargin * 2).coerceAtLeast(16)
+    // Tightly fit single-line width while preserving multi-line alignment box width
+    val actualTextWidth =
+        if (staticLayout.lineCount <= 1) {
+          ceil(staticLayout.getLineWidth(0)).toInt().coerceIn(1, layoutWidth)
+        } else {
+          layoutWidth
+        }
+
+    // Symmetric transparent bleed pad prevents clipping of drop shadows, borders & italic overhangs without shifting center
+    val bleedPad = ceil(shadowRadius + shadowDy + strokeMargin).toInt().coerceAtLeast(4)
+    val boxW = (actualTextWidth + padX * 2 + strokeMargin * 2).coerceAtLeast(16)
+    val boxH = (staticLayout.height + padY * 2 + strokeMargin * 2).coerceAtLeast(16)
+    val bmpW = boxW + bleedPad * 2
+    val bmpH = boxH + bleedPad * 2
 
     val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
     val rect =
         RectF(
-            strokeMargin.toFloat(),
-            strokeMargin.toFloat(),
-            (bmpW - strokeMargin).toFloat(),
-            (bmpH - strokeMargin).toFloat(),
+            (bleedPad + strokeMargin).toFloat(),
+            (bleedPad + strokeMargin).toFloat(),
+            (bleedPad + boxW - strokeMargin).toFloat(),
+            (bleedPad + boxH - strokeMargin).toFloat(),
         )
-    val radius = 10f * scaleFactor
+    val radius =
+        if (isSticker && !isEmoji) {
+          boxH / 2f
+        } else {
+          (6f * pxPerUnit).coerceAtLeast(4f)
+        }
 
-    if (!bgStr.isNullOrBlank()) {
+    if (drawBgPill && bgColor != Color.TRANSPARENT) {
       val bgPaint =
           Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = parseCssColor(bgStr, Color.argb(200, 20, 21, 24))
+            color = bgColor
             this.style = Paint.Style.FILL
           }
       canvas.drawRoundRect(rect, radius, radius, bgPaint)
     }
 
-    if (!strokeStr.isNullOrBlank() && strokeWidthPx > 0.5f) {
+    if (hasStroke && strokeWidthPx > 0.5f) {
       val borderPaint =
           Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = parseCssColor(strokeStr, Color.BLACK)
+            color = strokeColor
             this.style = Paint.Style.STROKE
             strokeWidth = strokeWidthPx
           }
       canvas.drawRoundRect(rect, radius, radius, borderPaint)
     }
 
+    // Offset single-line text if StaticLayout centered/right-aligned inside a slightly wider layoutWidth
+    val singleLineShiftX =
+        if (staticLayout.lineCount <= 1) {
+          -staticLayout.getLineLeft(0)
+        } else {
+          0f
+        }
+
     canvas.save()
-    canvas.translate((padX + strokeMargin).toFloat(), (padY + strokeMargin).toFloat())
+    canvas.translate(
+        (bleedPad + padX + strokeMargin).toFloat() + singleLineShiftX,
+        (bleedPad + padY + strokeMargin).toFloat(),
+    )
     staticLayout.draw(canvas)
     canvas.restore()
 

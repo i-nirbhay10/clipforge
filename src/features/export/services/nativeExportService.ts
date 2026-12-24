@@ -1,6 +1,10 @@
 import { NativeEventEmitter, NativeModules, Share } from 'react-native';
 import { Project } from '../../../types';
 import {
+  buildTextLayoutFingerprint,
+  getCachedTextLines,
+} from '../../editor/utils/textLayoutCache';
+import {
   DeviceExportCapabilities,
   ExportCompletedResult,
   ExportFrameRate,
@@ -76,6 +80,8 @@ export async function runNativeProjectExport(params: {
   resolution: ExportResolution;
   frameRate: ExportFrameRate;
   bitrateMbps: number;
+  codec?: 'h264' | 'hevc';
+  audioOnly?: boolean;
 }): Promise<ExportCompletedResult> {
   if (!nativeExport) {
     throw new Error(
@@ -119,22 +125,61 @@ export async function runNativeProjectExport(params: {
       positionX: clip.transform.position.x,
       positionY: clip.transform.position.y,
       scale: clip.transform.scale,
+      scaleX: clip.transform.scaleX ?? clip.transform.scale,
+      scaleY: clip.transform.scaleY ?? clip.transform.scale,
       opacity: clip.opacity,
       rotationDeg: clip.transform.rotationDeg,
+      keyframes: clip.keyframes,
+      animation: clip.animation ?? null,
+      stickerMotion: clip.stickerMotion ?? 'none',
       textStyle: clip.textStyle
         ? {
             content: clip.textStyle.content ?? clip.displayName,
+            renderedLines: getCachedTextLines(
+              clip.id,
+              buildTextLayoutFingerprint({
+                aspectRatio: params.project.aspectRatio,
+                textStyle: {
+                  content: clip.textStyle.content ?? clip.displayName,
+                  fontFamily: clip.textStyle.fontFamily,
+                  fontSize: clip.textStyle.fontSize,
+                  isBold: clip.textStyle.isBold,
+                  isItalic: clip.textStyle.isItalic,
+                  backgroundColor: clip.textStyle.backgroundColor,
+                  strokeWidth: clip.textStyle.strokeWidth,
+                  letterSpacing: clip.textStyle.letterSpacing,
+                  boxWidthNorm: clip.textStyle.boxWidthNorm,
+                },
+              }),
+            ),
             fontFamily: clip.textStyle.fontFamily ?? 'System',
-            fontSize: clip.textStyle.fontSize ?? 24,
+            fontSize: clip.textStyle.fontSize ?? 22,
             color: clip.textStyle.color ?? '#FFFFFF',
             backgroundColor: clip.textStyle.backgroundColor ?? null,
             strokeColor: clip.textStyle.strokeColor ?? null,
             strokeWidth: clip.textStyle.strokeWidth ?? 0,
             alignment: clip.textStyle.alignment ?? 'center',
-            isBold: Boolean(clip.textStyle.isBold),
+            letterSpacing: clip.textStyle.letterSpacing ?? 0,
+            lineHeightMultiplier: clip.textStyle.lineHeightMultiplier ?? 1.24,
+            boxWidthNorm: clip.textStyle.boxWidthNorm ?? 0.88,
+            animation: clip.textStyle.animation ?? 'none',
+            isBold: clip.textStyle.isBold !== false,
             isItalic: Boolean(clip.textStyle.isItalic),
           }
         : null,
+    }));
+
+  // Compute voiceover ducking windows so background music dips cleanly during speech
+  const duckingWindows = audioClips
+    .filter(
+      clip =>
+        !clip.isMuted &&
+        clip.volume > 0.01 &&
+        clip.displayName.toLowerCase().includes('voice'),
+    )
+    .map(clip => ({
+      startMs: clip.timelineStartMs,
+      endMs: clip.timelineStartMs + clip.timelineDurationMs,
     }));
 
   const config = {
@@ -147,9 +192,13 @@ export async function runNativeProjectExport(params: {
     targetHeight: resolutionToHeight(params.resolution),
     frameRate: params.frameRate,
     bitrateMbps: params.bitrateMbps,
+    codec: params.codec ?? 'h264',
+    audioOnly: Boolean(params.audioOnly),
+    duckingWindows,
     clips: mainClips.map(clip => {
       const filterFx = clip.effects.find(e => e.type.startsWith('filter:'));
       const visualFx = clip.effects.find(e => e.type.startsWith('effect:'));
+      const audioFx = clip.effects.find(e => e.type.startsWith('audiofx:'));
       return {
         uri: clip.mediaSourceUri,
         type: clip.type,
@@ -158,40 +207,51 @@ export async function runNativeProjectExport(params: {
         timelineStartMs: clip.timelineStartMs,
         timelineDurationMs: clip.timelineDurationMs,
         playbackSpeed: clip.playbackSpeed,
+        speedRamp: clip.speedRamp ?? 'none',
         isReversed: Boolean(clip.isReversed),
         volume: clip.volume,
         isMuted: clip.isMuted,
         fadeInMs: clip.fadeInMs,
         fadeOutMs: clip.fadeOutMs,
         opacity: clip.opacity,
+        positionX: clip.transform.position.x,
+        positionY: clip.transform.position.y,
         rotationDeg: clip.transform.rotationDeg,
         scale: clip.transform.scale,
         flipH: Boolean(clip.transform.flipH),
         flipV: Boolean(clip.transform.flipV),
         cropPreset: clip.transform.cropPreset ?? 'original',
         colorGrading: clip.colorGrading ?? null,
+        mask: clip.mask ?? null,
+        keyframes: clip.keyframes,
         transitionIn: clip.transitionIn ?? null,
         filterId: filterFx ? filterFx.type.replace('filter:', '') : 'none',
         filterIntensity: filterFx?.intensity ?? 0,
         effectId: visualFx ? visualFx.type.replace('effect:', '') : 'none',
         effectIntensity: visualFx?.intensity ?? 0,
+        audioFx: audioFx ? audioFx.type.replace('audiofx:', '') : 'none',
       };
     }),
     overlays,
     audioClips: audioClips
       .filter(clip => Boolean(clip.mediaSourceUri))
-      .map(clip => ({
-        uri: clip.mediaSourceUri,
-        sourceStartMs: clip.sourceStartMs,
-        sourceEndMs: clip.sourceEndMs,
-        timelineStartMs: clip.timelineStartMs,
-        timelineDurationMs: clip.timelineDurationMs,
-        playbackSpeed: clip.playbackSpeed,
-        volume: clip.volume,
-        isMuted: clip.isMuted,
-        fadeInMs: clip.fadeInMs,
-        fadeOutMs: clip.fadeOutMs,
-      })),
+      .map(clip => {
+        const audioFx = clip.effects.find(e => e.type.startsWith('audiofx:'));
+        return {
+          uri: clip.mediaSourceUri,
+          sourceStartMs: clip.sourceStartMs,
+          sourceEndMs: clip.sourceEndMs,
+          timelineStartMs: clip.timelineStartMs,
+          timelineDurationMs: clip.timelineDurationMs,
+          playbackSpeed: clip.playbackSpeed,
+          volume: clip.volume,
+          isMuted: clip.isMuted,
+          fadeInMs: clip.fadeInMs,
+          fadeOutMs: clip.fadeOutMs,
+          audioFx: audioFx ? audioFx.type.replace('audiofx:', '') : 'none',
+          isVoiceover: clip.displayName.toLowerCase().includes('voice'),
+        };
+      }),
   };
 
   return nativeExport.exportProject(JSON.stringify(config));

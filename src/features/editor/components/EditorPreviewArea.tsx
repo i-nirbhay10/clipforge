@@ -27,10 +27,11 @@ import {
   triggerHapticTick,
 } from '../../../utils';
 import {
+  buildSiblingSnapTargets,
   CanvasSnapGuides,
   EMPTY_CANVAS_SNAP_GUIDES,
-  SAFE_ZONE_INSET_RATIO,
 } from '../utils/canvasSnap';
+import { CanvasSnapGuideOverlay } from './CanvasSnapGuideOverlay';
 import {
   InteractiveOverlayNode,
   OverlayTransformPatch,
@@ -56,6 +57,7 @@ interface EditorPreviewAreaProps {
   onToggleOriginalMute?: () => void;
   onSelectOverlay?: (clipId: string) => void;
   onTransformOverlay?: (clipId: string, patch: OverlayTransformPatch) => void;
+  onEditTextOverlay?: (clipId: string) => void;
   onDeleteOverlay?: (clipId: string) => void;
   onTogglePlay: () => void;
   onToggleFullscreen: () => void;
@@ -216,6 +218,7 @@ function EditorPreviewAreaBase({
   onToggleOriginalMute,
   onSelectOverlay,
   onTransformOverlay,
+  onEditTextOverlay,
   onDeleteOverlay,
   onTogglePlay,
   onToggleFullscreen,
@@ -680,107 +683,63 @@ function EditorPreviewAreaBase({
           />
         ) : null}
 
-        {/* Live Interactive Text, Captions, Stickers, Images & PiP Video Overlays (Drag / Pinch / 360° Rotate) */}
+        {/* Live Interactive Text, Captions, Stickers, Images & PiP Video Overlays (Drag / Pinch / 360° Rotate / Edge Resize) */}
         {activeOverlays.map(overlay => {
           const ovLocalMs = Math.max(
             0,
             liveEvalPlayheadMs - overlay.timelineStartMs,
           );
           const ovKf = evaluateClipKeyframes(overlay, ovLocalMs);
+          const siblingTargets = buildSiblingSnapTargets(
+            activeOverlays,
+            overlay.id,
+            frameW,
+            frameH,
+          );
           return (
             <InteractiveOverlayNode
               key={overlay.id}
               overlay={overlay}
+              aspectRatio={aspectRatio}
               frameW={frameW}
               frameH={frameH}
               posX={ovKf.positionX}
               posY={ovKf.positionY}
               rotDeg={ovKf.rotationDeg}
               scale={ovKf.scale || 1}
+              scaleX={
+                overlay.keyframes.some(k => k.property === 'scale')
+                  ? ovKf.scale || 1
+                  : overlay.transform.scaleX
+              }
+              scaleY={
+                overlay.keyframes.some(k => k.property === 'scale')
+                  ? ovKf.scale || 1
+                  : overlay.transform.scaleY
+              }
               opacity={ovKf.opacity ?? 1}
               isSelected={selectedClipId === overlay.id}
               isFullscreen={isFullscreen}
               isPlaying={isPlaying}
               isActive={isActive}
               playheadMs={playheadMs ?? liveEvalPlayheadMs}
+              siblingTargets={siblingTargets}
               onSelect={onSelectOverlay}
               onCommitTransform={onTransformOverlay}
+              onRequestEditText={onEditTextOverlay}
               onDelete={onDeleteOverlay}
               onSnapGuideChange={setSnapGuides}
             />
           );
         })}
 
-        {/* Title/Action Safe-Zone Frame + Magnetic Center & Safe-Edge Alignment Guides */}
-        {snapGuides.isDragging && !isFullscreen ? (
-          <View
-            testID="canvas-safe-zone-frame"
-            pointerEvents="none"
-            style={[
-              styles.safeZoneFrame,
-              {
-                left: Math.round(frameW * SAFE_ZONE_INSET_RATIO),
-                right: Math.round(frameW * SAFE_ZONE_INSET_RATIO),
-                top: Math.round(frameH * SAFE_ZONE_INSET_RATIO),
-                bottom: Math.round(frameH * SAFE_ZONE_INSET_RATIO),
-              },
-            ]}
-          />
-        ) : null}
-        {snapGuides.centerX && !isFullscreen ? (
-          <View
-            testID="canvas-snap-guide-vertical"
-            pointerEvents="none"
-            style={styles.snapGuideVertical}
-          />
-        ) : null}
-        {snapGuides.centerY && !isFullscreen ? (
-          <View
-            testID="canvas-snap-guide-horizontal"
-            pointerEvents="none"
-            style={styles.snapGuideHorizontal}
-          />
-        ) : null}
-        {snapGuides.safeLeft && !isFullscreen ? (
-          <View
-            testID="canvas-snap-guide-safe-left"
-            pointerEvents="none"
-            style={[
-              styles.safeGuideVertical,
-              { left: Math.round(frameW * SAFE_ZONE_INSET_RATIO) },
-            ]}
-          />
-        ) : null}
-        {snapGuides.safeRight && !isFullscreen ? (
-          <View
-            testID="canvas-snap-guide-safe-right"
-            pointerEvents="none"
-            style={[
-              styles.safeGuideVertical,
-              { right: Math.round(frameW * SAFE_ZONE_INSET_RATIO) },
-            ]}
-          />
-        ) : null}
-        {snapGuides.safeTop && !isFullscreen ? (
-          <View
-            testID="canvas-snap-guide-safe-top"
-            pointerEvents="none"
-            style={[
-              styles.safeGuideHorizontal,
-              { top: Math.round(frameH * SAFE_ZONE_INSET_RATIO) },
-            ]}
-          />
-        ) : null}
-        {snapGuides.safeBottom && !isFullscreen ? (
-          <View
-            testID="canvas-snap-guide-safe-bottom"
-            pointerEvents="none"
-            style={[
-              styles.safeGuideHorizontal,
-              { bottom: Math.round(frameH * SAFE_ZONE_INSET_RATIO) },
-            ]}
-          />
-        ) : null}
+        {/* Shared Alignment & Safe-Zone Guides Overlay */}
+        <CanvasSnapGuideOverlay
+          guides={snapGuides}
+          frameW={frameW}
+          frameH={frameH}
+          visible={!isFullscreen}
+        />
         {/* Floating Status Badges (Resolution, Reverse, Chroma Key, Mask, Crop) */}
         {activeVideoClip ? (
           <View pointerEvents="none" style={styles.statusStack}>
@@ -1142,50 +1101,6 @@ const styles = StyleSheet.create({
   glowFrame: {
     borderWidth: 4,
     borderColor: 'rgba(255, 138, 0, 0.55)',
-  },
-  safeZoneFrame: {
-    position: 'absolute',
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: 'rgba(128, 213, 203, 0.55)',
-    borderRadius: radii.xs,
-    zIndex: 18,
-  },
-  snapGuideVertical: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    width: 1.5,
-    backgroundColor: colors.ochre,
-    opacity: 0.92,
-    zIndex: 20,
-  },
-  snapGuideHorizontal: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    height: 1.5,
-    backgroundColor: colors.ochre,
-    opacity: 0.92,
-    zIndex: 20,
-  },
-  safeGuideVertical: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    width: 1.5,
-    backgroundColor: colors.primaryContainer,
-    opacity: 0.95,
-    zIndex: 20,
-  },
-  safeGuideHorizontal: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    height: 1.5,
-    backgroundColor: colors.primaryContainer,
-    opacity: 0.95,
-    zIndex: 20,
   },
   resolutionPill: {
     paddingHorizontal: 8,

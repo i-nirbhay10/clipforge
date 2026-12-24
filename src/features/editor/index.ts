@@ -1,3 +1,4 @@
+export * from './components/CanvasSnapGuideOverlay';
 export * from './components/ClipQuickMenu';
 export * from './components/EditorBottomToolbar';
 export * from './components/EditorPreviewArea';

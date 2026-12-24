@@ -1,5 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="clipforge_background">#202124</color>
-    <color name="clipforge_secondary">#292A2D</color>
-    <color name="clipforge_accent">#FF8A00</color>
+    <color name="clipforge_background">#F5F7F4</color>
+    <color name="clipforge_secondary">#EFF2EE</color>
+    <color name="clipforge_primary">#005C55</color>
+    <color name="clipforge_primary_container">#0F766E</color>
+    <color name="clipforge_accent">#D97706</color>
+    <color name="ic_launcher_background">#005C55</color>
 </resources>

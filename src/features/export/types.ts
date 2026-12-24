@@ -2,7 +2,17 @@ export type ExportResolution = '480p' | '720p' | '1080p' | '2K' | '4K';
 
 export type ExportFrameRate = 24 | 30 | 60;
 
-export type ExportFormat = 'MP4';
+export type ExportFormat = 'MP4' | 'HEVC' | 'M4A';
+
+export const EXPORT_FORMATS: readonly {
+  id: ExportFormat;
+  label: string;
+  codecLabel: string;
+}[] = [
+  { id: 'MP4', label: 'MP4', codecLabel: 'H.264' },
+  { id: 'HEVC', label: 'HEVC', codecLabel: 'H.265' },
+  { id: 'M4A', label: 'Audio', codecLabel: 'M4A' },
+] as const;
 
 export type ExportQualityPreset = 'recommended' | 'high' | 'custom';
 

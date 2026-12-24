@@ -229,7 +229,10 @@ export function TextEditorScreen({ navigation, route }: Props) {
               clipId,
               position: patch.position,
               scale: patch.scale,
+              scaleX: patch.scaleX,
+              scaleY: patch.scaleY,
               rotationDeg: patch.rotationDeg,
+              boxWidthNorm: patch.boxWidthNorm,
             }),
           );
         }}

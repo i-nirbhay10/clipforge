@@ -25,7 +25,14 @@ import {
   triggerHapticImpact,
   triggerHapticSelection,
 } from '../../../../utils';
+import { FONT_PRESETS } from '../../../text/data/textPresets';
 import { AudioWaveformBar } from '../../../timeline/components/AudioWaveformBar';
+import {
+  CANVAS_ALIGN_X,
+  CANVAS_ALIGN_Y,
+  DEFAULT_LINE_HEIGHT_MULTIPLIER,
+  normalizeSignedAngle,
+} from '../../utils/canvasSnap';
 import { ContextActionId } from '../EditorBottomToolbar';
 import { panelStyles } from './panelStyles';
 import {
@@ -49,8 +56,9 @@ interface ContextInspectorPanelProps {
   // Sticker & Overlay context actions
   onChangeScale: (scale: number) => void;
   onRotate90: () => void;
+  onChangeRotation?: (rotationDeg: number) => void;
   onChangeOpacity: (opacity: number) => void;
-  onChangePosition: (pos: Vec2) => void;
+  onChangePosition: (pos: Partial<Vec2>) => void;
   onUpdateAnimation: (patch: Partial<ClipAnimation>) => void;
   // Effects & Filters context actions
   onChangeFxIntensity: (intensity: number) => void;
@@ -76,11 +84,11 @@ const AUDIO_FX_PRESETS: ReadonlyArray<{
   { id: 'radio', label: 'Radio', icon: 'sliders' },
 ];
 
-const FONT_OPTIONS = [
-  { id: 'System', label: 'Modern', sample: 'Aa' },
-  { id: 'serif', label: 'Editorial', sample: 'Aa' },
-  { id: 'monospace', label: 'Mono', sample: '01' },
-] as const;
+const FONT_OPTIONS = FONT_PRESETS.map(preset => ({
+  id: preset.fontFamily,
+  label: preset.label.split(' ')[0] ?? preset.label,
+  sample: preset.id === 'mono' ? '01' : 'Aa',
+}));
 
 const COLOR_SWATCHES = [
   '#FFFFFF',
@@ -140,7 +148,8 @@ const ACTION_TITLES: Partial<Record<ContextActionId, string>> = {
   'text-font': 'Font Style',
   'text-size': 'Font Size',
   'text-color': 'Text Color',
-  'text-align': 'Alignment',
+  'text-align': 'Align & Position',
+  'text-spacing': 'Text Spacing',
   'text-style': 'Text Style',
   'text-animate': 'Text Motion',
   'overlay-resize': 'Resize Overlay',
@@ -161,9 +170,10 @@ const ACTION_SUBTITLES: Partial<Record<ContextActionId, string>> = {
   'audio-fade': 'Smoothly ramp audio in at the start and out at the end.',
   'audio-fx': 'Shape vocal or soundtrack tone with studio acoustics.',
   'text-font': 'Switch typeface personality for the selected title.',
-  'text-size': 'Adjust typography scale for crisp mobile readability.',
+  'text-size': 'Adjust font size from compact captions to bold hero titles.',
   'text-color': 'Pick a high-contrast foreground color.',
-  'text-align': 'Align multi-line text left, centered, or right.',
+  'text-align': 'Align text lines horizontally and snap placement across the canvas.',
+  'text-spacing': 'Fine-tune letter tracking and multi-line height with live preview.',
   'text-style': 'Toggle bold, italic, and backdrop pill styling.',
   'text-animate': 'Choose how this text enters the frame.',
   'overlay-resize': 'Adjust scale here or pinch directly on the preview.',
@@ -190,6 +200,7 @@ export const ContextInspectorPanel = React.memo(
     onUpdateTextStyle,
     onChangeScale,
     onRotate90,
+    onChangeRotation,
     onChangeOpacity,
     onChangePosition,
     onUpdateAnimation,
@@ -235,7 +246,11 @@ export const ContextInspectorPanel = React.memo(
             : 'sparkles';
 
     const modalSize: ModalSizePreset =
-      action === 'fx-adjust' || action === 'audio-fade' || action === 'audio-trim'
+      action === 'fx-adjust' ||
+      action === 'audio-fade' ||
+      action === 'audio-trim' ||
+      action === 'text-align' ||
+      action === 'text-spacing'
         ? 'standard'
         : 'compact';
 
@@ -451,23 +466,65 @@ export const ContextInspectorPanel = React.memo(
           ) : null}
 
           {action === 'text-size' && textStyle ? (
-            <StudioSlider
-              testID="ctx-text-size-slider"
-              label="Font Size"
-              icon="text"
-              value={textStyle.fontSize}
-              min={12}
-              max={48}
-              step={1}
-              formatValue={v => `${Math.round(v)} pt`}
-              presets={[
-                { label: '16', value: 16 },
-                { label: '24', value: 24 },
-                { label: '32', value: 32 },
-                { label: '42', value: 42 },
-              ]}
-              onChange={fontSize => onUpdateTextStyle({ fontSize })}
-            />
+            <View style={panelStyles.stack}>
+              <StudioSlider
+                testID="ctx-text-size-slider"
+                label="Font Size"
+                icon="text"
+                value={textStyle.fontSize}
+                min={10}
+                max={72}
+                step={1}
+                formatValue={v => `${Math.round(v)} pt`}
+                presets={[
+                  { label: '16', value: 16 },
+                  { label: '24', value: 24 },
+                  { label: '36', value: 36 },
+                  { label: '52', value: 52 },
+                ]}
+                onChange={fontSize =>
+                  onUpdateTextStyle({ fontSize: Math.round(fontSize) })
+                }
+              />
+              <View style={panelStyles.actionRow}>
+                <Pressable
+                  testID="ctx-text-size-decrease"
+                  onPress={() => {
+                    triggerHapticSelection();
+                    onUpdateTextStyle({
+                      fontSize: Math.max(10, Math.round(textStyle.fontSize - 2)),
+                    });
+                  }}
+                  style={[panelStyles.toolTile, styles.flexTile]}>
+                  <AppIcon name="minus" size={14} color={colors.textPrimary} />
+                  <Text style={panelStyles.toolTileLabel}>Smaller (-2)</Text>
+                </Pressable>
+                <Pressable
+                  testID="ctx-text-size-reset"
+                  onPress={() => {
+                    triggerHapticSelection();
+                    onUpdateTextStyle({ fontSize: 24 });
+                  }}
+                  style={[panelStyles.toolTile, styles.flexTile]}>
+                  <Text style={panelStyles.monoValue}>
+                    {Math.round(textStyle.fontSize)} pt
+                  </Text>
+                  <Text style={panelStyles.toolTileLabel}>Reset 24</Text>
+                </Pressable>
+                <Pressable
+                  testID="ctx-text-size-increase"
+                  onPress={() => {
+                    triggerHapticSelection();
+                    onUpdateTextStyle({
+                      fontSize: Math.min(72, Math.round(textStyle.fontSize + 2)),
+                    });
+                  }}
+                  style={[panelStyles.toolTile, styles.flexTile]}>
+                  <AppIcon name="plus" size={14} color={colors.primary} />
+                  <Text style={panelStyles.toolTileLabel}>Larger (+2)</Text>
+                </Pressable>
+              </View>
+            </View>
           ) : null}
 
           {action === 'text-color' && textStyle ? (
@@ -509,33 +566,183 @@ export const ContextInspectorPanel = React.memo(
           ) : null}
 
           {action === 'text-align' && textStyle ? (
-            <View style={panelStyles.actionRow}>
-              {(['left', 'center', 'right'] as const).map(align => {
-                const active = textStyle.alignment === align;
-                return (
-                  <Pressable
-                    key={align}
-                    testID={`ctx-text-align-${align}`}
-                    onPress={() => {
-                      triggerHapticSelection();
-                      onUpdateTextStyle({ alignment: align });
-                    }}
-                    style={[
-                      panelStyles.toolTile,
-                      styles.flexTile,
-                      active && panelStyles.toolTileActive,
-                    ]}>
-                    <SvgAlignThumb align={align} active={active} />
-                    <Text
+            <View style={panelStyles.stack}>
+              <Text style={panelStyles.sectionEyebrow}>TEXT ALIGNMENT</Text>
+              <View style={panelStyles.actionRow}>
+                {(['left', 'center', 'right'] as const).map(align => {
+                  const active = textStyle.alignment === align;
+                  return (
+                    <Pressable
+                      key={align}
+                      testID={`ctx-text-align-${align}`}
+                      onPress={() => {
+                        triggerHapticSelection();
+                        onUpdateTextStyle({ alignment: align });
+                      }}
                       style={[
-                        panelStyles.toolTileLabel,
-                        active && panelStyles.toolTileLabelActive,
+                        panelStyles.toolTile,
+                        styles.flexTile,
+                        active && panelStyles.toolTileActive,
                       ]}>
-                      {align.charAt(0).toUpperCase() + align.slice(1)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+                      <SvgAlignThumb align={align} active={active} />
+                      <Text
+                        style={[
+                          panelStyles.toolTileLabel,
+                          active && panelStyles.toolTileLabelActive,
+                        ]}>
+                        {align.charAt(0).toUpperCase() + align.slice(1)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={panelStyles.sectionEyebrow}>HORIZONTAL POSITION</Text>
+              <View style={panelStyles.actionRow}>
+                {(
+                  [
+                    { id: 'left', label: 'Left', x: CANVAS_ALIGN_X.left },
+                    { id: 'center', label: 'Center', x: CANVAS_ALIGN_X.center },
+                    { id: 'right', label: 'Right', x: CANVAS_ALIGN_X.right },
+                  ] as const
+                ).map(item => {
+                  const active =
+                    Math.abs(clip.transform.position.x - item.x) < 0.04;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      testID={`ctx-text-pos-h-${item.id}`}
+                      onPress={() => {
+                        triggerHapticSelection();
+                        onChangePosition({ x: item.x });
+                      }}
+                      style={[
+                        panelStyles.toolTile,
+                        styles.flexTile,
+                        active && panelStyles.toolTileActive,
+                      ]}>
+                      <Text
+                        style={[
+                          panelStyles.toolTileLabel,
+                          active && panelStyles.toolTileLabelActive,
+                        ]}>
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={panelStyles.sectionEyebrow}>VERTICAL POSITION</Text>
+              <View style={panelStyles.actionRow}>
+                {(
+                  [
+                    { id: 'top', label: 'Top', y: CANVAS_ALIGN_Y.top },
+                    { id: 'middle', label: 'Middle', y: CANVAS_ALIGN_Y.middle },
+                    { id: 'bottom', label: 'Bottom', y: CANVAS_ALIGN_Y.bottom },
+                  ] as const
+                ).map(item => {
+                  const active =
+                    Math.abs(clip.transform.position.y - item.y) < 0.04;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      testID={`ctx-text-pos-v-${item.id}`}
+                      onPress={() => {
+                        triggerHapticSelection();
+                        onChangePosition({ y: item.y });
+                      }}
+                      style={[
+                        panelStyles.toolTile,
+                        styles.flexTile,
+                        active && panelStyles.toolTileActive,
+                      ]}>
+                      <Text
+                        style={[
+                          panelStyles.toolTileLabel,
+                          active && panelStyles.toolTileLabelActive,
+                        ]}>
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {onChangeRotation ? (
+                <StudioSlider
+                  testID="ctx-text-rotation-slider"
+                  label="Rotation"
+                  icon="rotate"
+                  value={normalizeSignedAngle(clip.transform.rotationDeg)}
+                  min={-180}
+                  max={180}
+                  step={1}
+                  formatValue={v => `${Math.round(v)}°`}
+                  presets={[
+                    { label: '-15°', value: -15 },
+                    { label: '0°', value: 0 },
+                    { label: '15°', value: 15 },
+                    { label: '90°', value: 90 },
+                  ]}
+                  onChange={deg => onChangeRotation(Math.round(deg))}
+                />
+              ) : null}
+            </View>
+          ) : null}
+
+          {action === 'text-spacing' && textStyle ? (
+            <View style={panelStyles.stack}>
+              <StudioSlider
+                testID="ctx-text-letter-spacing-slider"
+                label="Letter Spacing"
+                icon="text"
+                value={textStyle.letterSpacing ?? 0}
+                min={-2}
+                max={10}
+                step={0.5}
+                formatValue={v =>
+                  `${v > 0 ? '+' : ''}${v.toFixed(1).replace(/\.0$/, '')}`
+                }
+                presets={[
+                  { label: 'Tight', value: -1 },
+                  { label: 'Normal', value: 0 },
+                  { label: 'Wide', value: 3 },
+                  { label: 'Cinema', value: 6 },
+                ]}
+                onChange={letterSpacing =>
+                  onUpdateTextStyle({
+                    letterSpacing: Number(letterSpacing.toFixed(1)),
+                  })
+                }
+              />
+
+              <StudioSlider
+                testID="ctx-text-line-height-slider"
+                label="Line Height"
+                icon="list"
+                value={
+                  textStyle.lineHeightMultiplier ??
+                  DEFAULT_LINE_HEIGHT_MULTIPLIER
+                }
+                min={0.9}
+                max={2.0}
+                step={0.05}
+                formatValue={v => `${v.toFixed(2)}×`}
+                presets={[
+                  { label: 'Tight', value: 1.0 },
+                  { label: 'Default', value: DEFAULT_LINE_HEIGHT_MULTIPLIER },
+                  { label: 'Airy', value: 1.5 },
+                  { label: 'Tall', value: 1.8 },
+                ]}
+                onChange={lineHeightMultiplier =>
+                  onUpdateTextStyle({
+                    lineHeightMultiplier: Number(
+                      lineHeightMultiplier.toFixed(2),
+                    ),
+                  })
+                }
+              />
             </View>
           ) : null}
 

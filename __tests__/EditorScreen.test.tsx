@@ -918,17 +918,111 @@ describe('Clipora Editor Workspace', () => {
       root.findByProps({ testID: `canvas-overlay-${textClipId}` }),
     ).toBeDefined();
 
-    // Selecting text overlay reveals the on-canvas delete corner button
+    // Selecting text overlay reveals all 8 resize handles, rotate stem, and on-canvas delete button
     await ReactTestRenderer.act(() => {
       root
         .findByProps({ testID: `timeline-clip-${textClipId}` })
         .props.onPress();
     });
     expect(
+      root.findByProps({ testID: `canvas-overlay-handle-tl-${textClipId}` }),
+    ).toBeDefined();
+    expect(
+      root.findByProps({ testID: `canvas-overlay-handle-left-${textClipId}` }),
+    ).toBeDefined();
+    expect(
+      root.findByProps({ testID: `canvas-overlay-handle-top-${textClipId}` }),
+    ).toBeDefined();
+    expect(
+      root.findByProps({ testID: `canvas-overlay-rotate-handle-${textClipId}` }),
+    ).toBeDefined();
+    expect(
       root.findByProps({ testID: `canvas-overlay-delete-${textClipId}` }),
     ).toBeDefined();
 
-    // 1-tap on-canvas delete removes the overlay cleanly
+    // Non-uniform X/Y resize and text-box reflow width persist cleanly
+    await ReactTestRenderer.act(() => {
+      store.dispatch(
+        updateClipTransform({
+          projectId,
+          clipId: textClipId,
+          scaleX: 1.6,
+          scaleY: 0.85,
+          boxWidthNorm: 0.62,
+        }),
+      );
+    });
+    const stretched = store
+      .getState()
+      .projects.items[0]!.timeline.tracks.find(t => t.type === 'text')!
+      .clips[0]!;
+    expect(stretched.transform.scaleX).toBe(1.6);
+    expect(stretched.transform.scaleY).toBe(0.85);
+    expect(stretched.textStyle?.boxWidthNorm).toBe(0.62);
+
+    // 1-tap Edit button on canvas opens inline text editor and updates live content
+    await ReactTestRenderer.act(() => {
+      root
+        .findByProps({ testID: `canvas-overlay-edit-${textClipId}` })
+        .props.onPress();
+    });
+    await ReactTestRenderer.act(() => {
+      root
+        .findByProps({ testID: 'inline-text-edit-input' })
+        .props.onChangeText('Edited On Canvas');
+    });
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'inline-text-edit-done' }).props.onPress();
+    });
+    expect(
+      store
+        .getState()
+        .projects.items[0]!.timeline.tracks.find(t => t.type === 'text')!
+        .clips[0]!.textStyle?.content,
+    ).toBe('Edited On Canvas');
+
+    // Inline Align & Position + Font Size + Text Spacing modals work end-to-end
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'context-tool-text-align' }).props.onPress();
+    });
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'ctx-text-pos-h-left' }).props.onPress();
+      root.findByProps({ testID: 'ctx-text-pos-v-top' }).props.onPress();
+    });
+    const aligned = store
+      .getState()
+      .projects.items[0]!.timeline.tracks.find(t => t.type === 'text')!
+      .clips[0]!;
+    expect(aligned.transform.position.x).toBe(-0.28);
+    expect(aligned.transform.position.y).toBe(-0.34);
+
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'context-tool-text-size' }).props.onPress();
+    });
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'ctx-text-size-increase' }).props.onPress();
+    });
+    expect(
+      store
+        .getState()
+        .projects.items[0]!.timeline.tracks.find(t => t.type === 'text')!
+        .clips[0]!.textStyle?.fontSize,
+    ).toBe(26);
+
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'context-tool-text-spacing' }).props.onPress();
+    });
+    expect(
+      root.findByProps({ testID: 'ctx-text-letter-spacing-slider' }),
+    ).toBeDefined();
+    expect(
+      root.findByProps({ testID: 'ctx-text-line-height-slider' }),
+    ).toBeDefined();
+
+    // Close inspector and 1-tap on-canvas delete removes the overlay cleanly
+    await ReactTestRenderer.act(() => {
+      root.findByProps({ testID: 'context-inspector-close' }).props.onPress();
+    });
     await ReactTestRenderer.act(() => {
       root
         .findByProps({ testID: `canvas-overlay-delete-${textClipId}` })

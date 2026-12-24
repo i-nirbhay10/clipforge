@@ -7,6 +7,7 @@ import {
   DeviceExportCapabilities,
   estimateFileSizeMb,
   ExportCompletedResult,
+  ExportFormat,
   ExportFrameRate,
   ExportQualityPreset,
   ExportRenderingView,
@@ -56,6 +57,7 @@ export function ExportScreen({ navigation, route }: Props) {
     project?.frameRate === 60 ? 60 : defaultFrameRate,
   );
   const [quality, setQuality] = useState<ExportQualityPreset>('recommended');
+  const [format, setFormat] = useState<ExportFormat>('MP4');
   const [customBitrateMbps, setCustomBitrateMbps] = useState<number>(14);
   const [smartHdr, setSmartHdr] = useState<boolean>(true);
   const [quickShareNote, setQuickShareNote] = useState<string | null>(null);
@@ -155,10 +157,21 @@ export function ExportScreen({ navigation, route }: Props) {
     [customBitrateMbps, frameRate, quality, resolution],
   );
 
-  const estimatedSizeMb = useMemo(
-    () => estimateFileSizeMb(project?.durationMs ?? 0, resolvedBitrateMbps),
-    [project?.durationMs, resolvedBitrateMbps],
-  );
+  const estimatedSizeMb = useMemo(() => {
+    const baseMb = estimateFileSizeMb(
+      project?.durationMs ?? 0,
+      resolvedBitrateMbps,
+    );
+    if (format === 'M4A') {
+      return Number(
+        Math.max(0.1, ((project?.durationMs ?? 0) / 1000) * 0.024).toFixed(1),
+      );
+    }
+    if (format === 'HEVC') {
+      return Number((baseMb * 0.68).toFixed(1));
+    }
+    return baseMb;
+  }, [format, project?.durationMs, resolvedBitrateMbps]);
 
   if (!project) {
     return (
@@ -185,6 +198,8 @@ export function ExportScreen({ navigation, route }: Props) {
         resolution,
         frameRate,
         bitrateMbps: resolvedBitrateMbps,
+        codec: format === 'HEVC' ? 'hevc' : 'h264',
+        audioOnly: format === 'M4A',
       });
       finalizeExportSuccess(runId, result);
     } catch (err) {
@@ -319,7 +334,7 @@ export function ExportScreen({ navigation, route }: Props) {
           capabilities={capabilities}
           resolution={resolution}
           frameRate={frameRate}
-          format="MP4"
+          format={format}
           quality={quality}
           customBitrateMbps={customBitrateMbps}
           resolvedBitrateMbps={resolvedBitrateMbps}
@@ -328,6 +343,7 @@ export function ExportScreen({ navigation, route }: Props) {
           quickShareNote={quickShareNote}
           onSelectResolution={setResolution}
           onSelectFrameRate={setFrameRate}
+          onSelectFormat={setFormat}
           onSelectQuality={setQuality}
           onChangeCustomBitrate={setCustomBitrateMbps}
           onToggleSmartHdr={() => setSmartHdr(prev => !prev)}
@@ -342,7 +358,7 @@ export function ExportScreen({ navigation, route }: Props) {
           thumbnailUri={project.thumbnailUri}
           resolution={resolution}
           frameRate={frameRate}
-          format="MP4"
+          format={format}
           progress={progress}
           estimatedRemainingMs={remainingMs}
           onCancel={handleCancelExport}
@@ -355,7 +371,7 @@ export function ExportScreen({ navigation, route }: Props) {
           thumbnailUri={project.thumbnailUri}
           resolution={resolution}
           frameRate={frameRate}
-          format="MP4"
+          format={format}
           fileSizeBytes={exportResult?.fileSizeBytes ?? 0}
           isSavedToDevice={Boolean(savedGalleryUri)}
           isSaving={isSaving}

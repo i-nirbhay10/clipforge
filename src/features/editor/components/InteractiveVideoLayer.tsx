@@ -83,7 +83,8 @@ function InteractiveVideoLayerBase({
 
   const frameWSV = useSharedValue(safeW);
   const frameHSV = useSharedValue(safeH);
-  const lastSnapMaskSV = useSharedValue(0);
+  const lastSnapKeySV = useSharedValue('');
+  const lastSnapCountSV = useSharedValue(0);
   const lastSnapRotSV = useSharedValue(-1);
   const activeGestureCountSV = useSharedValue(0);
 
@@ -212,7 +213,8 @@ function InteractiveVideoLayerBase({
         activeGestureCountSV.value += 1;
         startTxSV.value = txSV.value;
         startTySV.value = tySV.value;
-        lastSnapMaskSV.value = 0;
+        lastSnapKeySV.value = '';
+        lastSnapCountSV.value = 0;
         scheduleOnRN(handleSelect);
         scheduleOnRN(
           handleEmitSnap,
@@ -270,17 +272,19 @@ function InteractiveVideoLayerBase({
         txSV.value = nextX;
         tySV.value = nextY;
 
-        const mask =
-          (centerX ? 1 : 0) |
-          (centerY ? 2 : 0) |
-          (safeLeft ? 4 : 0) |
-          (safeRight ? 8 : 0) |
-          (safeTop ? 16 : 0) |
-          (safeBottom ? 32 : 0);
+        const snapCount =
+          (centerX ? 1 : 0) +
+          (centerY ? 1 : 0) +
+          (safeLeft ? 1 : 0) +
+          (safeRight ? 1 : 0) +
+          (safeTop ? 1 : 0) +
+          (safeBottom ? 1 : 0);
+        const snapKey = `${centerX ? 1 : 0}${centerY ? 1 : 0}${safeLeft ? 1 : 0}${safeRight ? 1 : 0}${safeTop ? 1 : 0}${safeBottom ? 1 : 0}`;
 
-        if (mask !== lastSnapMaskSV.value) {
-          const newlySnapped = (mask & ~lastSnapMaskSV.value) !== 0;
-          lastSnapMaskSV.value = mask;
+        if (snapKey !== lastSnapKeySV.value) {
+          const newlySnapped = snapCount > lastSnapCountSV.value;
+          lastSnapKeySV.value = snapKey;
+          lastSnapCountSV.value = snapCount;
           scheduleOnRN(
             handleEmitSnap,
             {
@@ -393,7 +397,8 @@ function InteractiveVideoLayerBase({
     handleEmitSnap,
     handleReset,
     handleSelect,
-    lastSnapMaskSV,
+    lastSnapCountSV,
+    lastSnapKeySV,
     lastSnapRotSV,
     onCommitTransform,
     rotSV,

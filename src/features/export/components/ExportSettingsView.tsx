@@ -18,6 +18,7 @@ import {
 } from '../../../utils';
 import {
   DeviceExportCapabilities,
+  EXPORT_FORMATS,
   EXPORT_FRAME_RATES,
   EXPORT_QUALITIES,
   EXPORT_RESOLUTIONS,
@@ -42,6 +43,7 @@ interface ExportSettingsViewProps {
   quickShareNote?: string | null;
   onSelectResolution: (res: ExportResolution) => void;
   onSelectFrameRate: (fps: ExportFrameRate) => void;
+  onSelectFormat?: (format: ExportFormat) => void;
   onSelectQuality: (quality: ExportQualityPreset) => void;
   onChangeCustomBitrate: (mbps: number) => void;
   onToggleSmartHdr?: () => void;
@@ -104,6 +106,7 @@ export function ExportSettingsView({
   quickShareNote = null,
   onSelectResolution,
   onSelectFrameRate,
+  onSelectFormat,
   onSelectQuality,
   onChangeCustomBitrate,
   onToggleSmartHdr,
@@ -147,7 +150,9 @@ export function ExportSettingsView({
               {project.name}
             </Text>
             <Text style={styles.summarySpecs} testID="export-format-mp4">
-              {resolution} · {frameRate}fps · H.264 ({format})
+              {format === 'M4A'
+                ? 'Audio Only · AAC (M4A)'
+                : `${resolution} · ${frameRate}fps · ${format === 'HEVC' ? 'H.265 (HEVC)' : 'H.264 (MP4)'}`}
             </Text>
             <View style={styles.storageRow}>
               <AppIcon name="storage" size={15} color={colors.primary} />
@@ -314,6 +319,48 @@ export function ExportSettingsView({
               </View>
             ) : null}
           </View>
+
+          {/* Format / Codec Selection (MP4 H.264, HEVC H.265, Audio M4A) */}
+          {onSelectFormat ? (
+            <View style={styles.controlSection}>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>Format</Text>
+                <Text style={styles.sectionSubtitle}>
+                  {format === 'HEVC'
+                    ? 'Smaller 4K files'
+                    : format === 'M4A'
+                      ? 'Audio track only'
+                      : 'Universal H.264'}
+                </Text>
+              </View>
+              <View style={styles.segmentedTrack}>
+                {EXPORT_FORMATS.map(fmt => {
+                  const selected = fmt.id === format;
+                  return (
+                    <Pressable
+                      key={fmt.id}
+                      testID={`export-format-opt-${fmt.id}`}
+                      onPress={() => {
+                        triggerHapticSelection();
+                        onSelectFormat(fmt.id);
+                      }}
+                      style={[
+                        styles.segmentBtn,
+                        selected && styles.segmentBtnActive,
+                      ]}>
+                      <Text
+                        style={[
+                          styles.segmentText,
+                          selected && styles.segmentTextActive,
+                        ]}>
+                        {fmt.label} · {fmt.codecLabel}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
 
           {/* Smart HDR Toggle (Stitch ExportShare.html) */}
           <View style={styles.hdrRow}>

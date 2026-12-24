@@ -85,6 +85,7 @@ interface EditorToolPanelProps {
     isCaption: boolean,
     fontFamily?: string,
     animation?: string,
+    fontSize?: number,
   ) => void;
   onGenerateAutoCaptions: () => void;
   onOpenTextStudio: (mode: 'text' | 'captions') => void;

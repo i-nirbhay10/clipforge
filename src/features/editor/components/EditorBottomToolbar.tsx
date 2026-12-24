@@ -59,6 +59,7 @@ export type ContextActionId =
   | 'text-size'
   | 'text-color'
   | 'text-align'
+  | 'text-spacing'
   | 'text-style'
   | 'text-animate'
   | 'text-duplicate'
@@ -139,6 +140,7 @@ export const CONTEXT_ACTIONS_BY_ELEMENT: Record<
     { id: 'text-size', label: 'Size', icon: 'fullscreen' },
     { id: 'text-color', label: 'Color', icon: 'palette' },
     { id: 'text-align', label: 'Align', icon: 'list' },
+    { id: 'text-spacing', label: 'Spacing', icon: 'sliders' },
     { id: 'text-style', label: 'Style', icon: 'edit' },
     { id: 'text-animate', label: 'Animate', icon: 'keyframe' },
     { id: 'text-duplicate', label: 'Copy', icon: 'copy' },

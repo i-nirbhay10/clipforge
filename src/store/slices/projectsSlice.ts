@@ -150,6 +150,14 @@ function clampAudioClipToVideoBounds(clip: TimelineClip, videoEndMs: number) {
 }
 
 function recalculateTimelineDuration(project: Project) {
+  const videoTrack = project.timeline.tracks.find(t => t.type === 'video');
+  const firstVideoClip = videoTrack?.clips[0] ?? null;
+  if (firstVideoClip?.thumbnailUri) {
+    project.thumbnailUri = firstVideoClip.thumbnailUri;
+  } else if (!firstVideoClip) {
+    project.thumbnailUri = null;
+  }
+
   const videoEndMs = getVideoTimelineEndMs(project);
   if (videoEndMs > 0) {
     // Keep overall timeline dimensions anchored to the video track and keep
@@ -1153,6 +1161,7 @@ const projectsSlice = createSlice({
         isCaption?: boolean;
         fontFamily?: string;
         animation?: string;
+        fontSize?: number;
       }>,
     ) {
       const project = state.items.find(p => p.id === action.payload.projectId);
@@ -1196,7 +1205,15 @@ const projectsSlice = createSlice({
         textStyle: {
           content: trimmed,
           fontFamily: action.payload.fontFamily ?? 'System',
-          fontSize: action.payload.isCaption ? 16 : 24,
+          fontSize: Math.max(
+            10,
+            Math.min(
+              72,
+              Math.round(
+                action.payload.fontSize ?? (action.payload.isCaption ? 16 : 24),
+              ),
+            ),
+          ),
           color: action.payload.color ?? '#FFFFFF',
           isBold: !action.payload.isCaption,
           isItalic: false,
@@ -1219,7 +1236,7 @@ const projectsSlice = createSlice({
         projectId: string;
         clipId: string;
         textStyle?: Partial<NonNullable<TimelineClip['textStyle']>>;
-        position?: { x: number; y: number };
+        position?: Partial<Vec2>;
         rotationDeg?: number;
         timelineStartMs?: number;
         timelineDurationMs?: number;
@@ -1246,16 +1263,19 @@ const projectsSlice = createSlice({
         }
       }
       if (action.payload.position) {
+        const nextX =
+          action.payload.position.x ?? loc.clip.transform.position.x;
+        const nextY =
+          action.payload.position.y ?? loc.clip.transform.position.y;
         loc.clip.transform.position = {
-          x: Math.max(-0.45, Math.min(0.45, action.payload.position.x)),
-          y: Math.max(-0.42, Math.min(0.42, action.payload.position.y)),
+          x: Number(Math.max(-0.65, Math.min(0.65, nextX)).toFixed(3)),
+          y: Number(Math.max(-0.65, Math.min(0.65, nextY)).toFixed(3)),
         };
       }
       if (action.payload.rotationDeg !== undefined) {
-        loc.clip.transform.rotationDeg = Math.max(
-          -180,
-          Math.min(180, Math.round(action.payload.rotationDeg)),
-        );
+        const raw = Math.round(action.payload.rotationDeg);
+        const norm360 = ((raw % 360) + 360) % 360;
+        loc.clip.transform.rotationDeg = norm360 === 360 ? 0 : norm360;
       }
       if (action.payload.timelineStartMs !== undefined) {
         loc.clip.timelineStartMs = Math.max(
@@ -1781,9 +1801,31 @@ const projectsSlice = createSlice({
       if (!loc || loc.track.isLocked) {
         return;
       }
-      const clamped = Math.max(0.25, Math.min(2.5, Number(action.payload.scale.toFixed(2))));
+      const clamped = Math.max(
+        0.2,
+        Math.min(4.0, Number(action.payload.scale.toFixed(2))),
+      );
       pushHistorySnapshot(state, project, `scale:${action.payload.clipId}`);
+      const prevScale = loc.clip.transform.scale || 1;
+      const ratio = prevScale > 0 ? clamped / prevScale : 1;
       loc.clip.transform.scale = clamped;
+      if (
+        loc.clip.transform.scaleX !== undefined ||
+        loc.clip.transform.scaleY !== undefined
+      ) {
+        loc.clip.transform.scaleX = Number(
+          Math.max(
+            0.2,
+            Math.min(4.0, (loc.clip.transform.scaleX ?? prevScale) * ratio),
+          ).toFixed(2),
+        );
+        loc.clip.transform.scaleY = Number(
+          Math.max(
+            0.2,
+            Math.min(4.0, (loc.clip.transform.scaleY ?? prevScale) * ratio),
+          ).toFixed(2),
+        );
+      }
       project.updatedAt = Date.now();
     },
     updateClipPosition(
@@ -1791,7 +1833,7 @@ const projectsSlice = createSlice({
       action: PayloadAction<{
         projectId: string;
         clipId: string;
-        position: Vec2;
+        position: Partial<Vec2>;
       }>,
     ) {
       const project = state.items.find(p => p.id === action.payload.projectId);
@@ -1803,9 +1845,13 @@ const projectsSlice = createSlice({
         return;
       }
       pushHistorySnapshot(state, project, `pos:${action.payload.clipId}`);
+      const nextX =
+        action.payload.position.x ?? loc.clip.transform.position.x;
+      const nextY =
+        action.payload.position.y ?? loc.clip.transform.position.y;
       loc.clip.transform.position = {
-        x: Math.max(-0.45, Math.min(0.45, action.payload.position.x)),
-        y: Math.max(-0.45, Math.min(0.45, action.payload.position.y)),
+        x: Number(Math.max(-0.65, Math.min(0.65, nextX)).toFixed(3)),
+        y: Number(Math.max(-0.65, Math.min(0.65, nextY)).toFixed(3)),
       };
       project.updatedAt = Date.now();
     },
@@ -1816,7 +1862,10 @@ const projectsSlice = createSlice({
         clipId: string;
         position?: Vec2;
         scale?: number;
+        scaleX?: number;
+        scaleY?: number;
         rotationDeg?: number;
+        boxWidthNorm?: number;
       }>,
     ) {
       const project = state.items.find(p => p.id === action.payload.projectId);
@@ -1829,28 +1878,70 @@ const projectsSlice = createSlice({
       }
       pushHistorySnapshot(state, project, `xform:${action.payload.clipId}`);
       if (action.payload.position) {
+        const nextX =
+          action.payload.position.x ?? loc.clip.transform.position.x;
+        const nextY =
+          action.payload.position.y ?? loc.clip.transform.position.y;
         loc.clip.transform.position = {
-          x: Number(
-            Math.max(-0.65, Math.min(0.65, action.payload.position.x)).toFixed(
-              3,
-            ),
-          ),
-          y: Number(
-            Math.max(-0.65, Math.min(0.65, action.payload.position.y)).toFixed(
-              3,
-            ),
-          ),
+          x: Number(Math.max(-0.65, Math.min(0.65, nextX)).toFixed(3)),
+          y: Number(Math.max(-0.65, Math.min(0.65, nextY)).toFixed(3)),
         };
       }
-      if (action.payload.scale !== undefined) {
-        loc.clip.transform.scale = Number(
+      if (
+        action.payload.scaleX !== undefined ||
+        action.payload.scaleY !== undefined
+      ) {
+        const nextSX = Number(
+          Math.max(
+            0.2,
+            Math.min(
+              4.0,
+              action.payload.scaleX ??
+                loc.clip.transform.scaleX ??
+                loc.clip.transform.scale ??
+                1,
+            ),
+          ).toFixed(2),
+        );
+        const nextSY = Number(
+          Math.max(
+            0.2,
+            Math.min(
+              4.0,
+              action.payload.scaleY ??
+                loc.clip.transform.scaleY ??
+                loc.clip.transform.scale ??
+                1,
+            ),
+          ).toFixed(2),
+        );
+        loc.clip.transform.scaleX = nextSX;
+        loc.clip.transform.scaleY = nextSY;
+        loc.clip.transform.scale =
+          action.payload.scale !== undefined
+            ? Number(
+                Math.max(0.2, Math.min(4.0, action.payload.scale)).toFixed(2),
+              )
+            : Number(((nextSX + nextSY) / 2).toFixed(2));
+      } else if (action.payload.scale !== undefined) {
+        const uniform = Number(
           Math.max(0.2, Math.min(4.0, action.payload.scale)).toFixed(2),
         );
+        loc.clip.transform.scale = uniform;
+        loc.clip.transform.scaleX = uniform;
+        loc.clip.transform.scaleY = uniform;
       }
       if (action.payload.rotationDeg !== undefined) {
         const raw = Math.round(action.payload.rotationDeg);
         const norm360 = ((raw % 360) + 360) % 360;
         loc.clip.transform.rotationDeg = norm360 === 360 ? 0 : norm360;
+      }
+      if (action.payload.boxWidthNorm !== undefined && loc.clip.textStyle) {
+        loc.clip.textStyle.boxWidthNorm = Number(
+          Math.max(0.22, Math.min(0.95, action.payload.boxWidthNorm)).toFixed(
+            2,
+          ),
+        );
       }
       project.updatedAt = Date.now();
     },

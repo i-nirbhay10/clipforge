@@ -535,7 +535,7 @@ function EditorTimelineBase({
         }
         lastPinchScaleSV.value = event.scale;
         const clamped = Math.min(
-          3.5,
+          6.0,
           Math.max(0.5, pinchStartZoomSV.value * event.scale),
         );
         const rounded = Math.round(clamped * 20) / 20;

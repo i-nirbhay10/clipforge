@@ -7,12 +7,13 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { AppIcon } from '../../../../components';
+import { AppIcon, StudioSlider } from '../../../../components';
 import { colors, radii, typography } from '../../../../theme';
 import {
   triggerHapticImpact,
   triggerHapticSelection,
 } from '../../../../utils';
+import { FONT_PRESETS } from '../../../text/data/textPresets';
 import { panelStyles } from './panelStyles';
 import { MiniAnimationThumb } from './VisualThumbnails';
 
@@ -24,6 +25,7 @@ interface TextCaptionsPanelProps {
     isCaption: boolean,
     fontFamily?: string,
     animation?: string,
+    fontSize?: number,
   ) => void;
   onGenerateAutoCaptions: () => void;
   onOpenTextStudio: (mode: 'text' | 'captions') => void;
@@ -38,11 +40,11 @@ const TEXT_COLORS = [
   '#191C1B',
 ];
 
-const TEXT_FONTS = [
-  { id: 'System', label: 'Modern', sample: 'Aa' },
-  { id: 'serif', label: 'Editorial', sample: 'Aa' },
-  { id: 'monospace', label: 'Mono', sample: '01' },
-] as const;
+const TEXT_FONTS = FONT_PRESETS.map(preset => ({
+  id: preset.fontFamily,
+  label: preset.label.split(' ')[0] ?? preset.label,
+  sample: preset.id === 'mono' ? '01' : 'Aa',
+}));
 
 const TEXT_ANIMS = [
   { id: 'none', label: 'Static', thumbPreset: 'none' },
@@ -101,18 +103,18 @@ export const TextCaptionsPanel = React.memo(function TextCaptionsPanelImpl({
   onGenerateAutoCaptions,
   onOpenTextStudio,
 }: TextCaptionsPanelProps) {
+  const isCaption = mode === 'captions';
   const [draft, setDraft] = useState('');
   const [color, setColor] = useState('#FFFFFF');
   const [fontFamily, setFontFamily] = useState('System');
   const [animation, setAnimation] = useState('fade');
-
-  const isCaption = mode === 'captions';
+  const [fontSize, setFontSize] = useState(isCaption ? 18 : 24);
 
   const handleSubmit = () => {
     const cleaned =
       draft.trim() || (isCaption ? 'Auto caption cue' : 'Clipforge Title');
     triggerHapticImpact();
-    onAddText(cleaned, color, isCaption, fontFamily, animation);
+    onAddText(cleaned, color, isCaption, fontFamily, animation, fontSize);
     setDraft('');
   };
 
@@ -182,6 +184,7 @@ export const TextCaptionsPanel = React.memo(function TextCaptionsPanelImpl({
                 isCaption,
                 tpl.font,
                 tpl.anim,
+                fontSize,
               );
               setDraft('');
             }}
@@ -234,6 +237,25 @@ export const TextCaptionsPanel = React.memo(function TextCaptionsPanelImpl({
         })}
         </ScrollView>
       </View>
+
+      {/* Font Size Selector */}
+      <StudioSlider
+        testID="editor-text-size-slider"
+        label="Font Size"
+        icon="text"
+        value={fontSize}
+        min={10}
+        max={72}
+        step={1}
+        formatValue={v => `${Math.round(v)} pt`}
+        presets={[
+          { label: '16', value: 16 },
+          { label: '24', value: 24 },
+          { label: '36', value: 36 },
+          { label: '52', value: 52 },
+        ]}
+        onChange={val => setFontSize(Math.round(val))}
+      />
 
       {/* Color Swatches Row */}
       <View style={panelStyles.sectionGroup}>

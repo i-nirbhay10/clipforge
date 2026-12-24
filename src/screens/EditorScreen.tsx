@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppButton, AppIcon } from '../components';
 import {
@@ -173,6 +173,7 @@ export function EditorScreen({ navigation, route }: Props) {
     kind: 'added' | 'removed';
     label: string;
   } | null>(null);
+  const [inlineEditClipId, setInlineEditClipId] = useState<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showAudioNotice = useCallback(
@@ -596,7 +597,14 @@ export function EditorScreen({ navigation, route }: Props) {
   const handleTransformOverlay = useCallback(
     (
       clipId: string,
-      patch: { position?: Vec2; scale?: number; rotationDeg?: number },
+      patch: {
+        position?: Vec2;
+        scale?: number;
+        scaleX?: number;
+        scaleY?: number;
+        rotationDeg?: number;
+        boxWidthNorm?: number;
+      },
     ) => {
       dispatch(
         updateClipTransform({
@@ -604,11 +612,24 @@ export function EditorScreen({ navigation, route }: Props) {
           clipId,
           position: patch.position,
           scale: patch.scale,
+          scaleX: patch.scaleX,
+          scaleY: patch.scaleY,
           rotationDeg: patch.rotationDeg,
+          boxWidthNorm: patch.boxWidthNorm,
         }),
       );
     },
     [dispatch, projectId],
+  );
+
+  const handleOpenInlineTextEdit = useCallback(
+    (clipId: string) => {
+      setActiveTool(null);
+      setActiveContextAction(null);
+      setSelectedClipId(clipId);
+      setInlineEditClipId(clipId);
+    },
+    [setSelectedClipId],
   );
 
   const handleDeleteOverlayById = useCallback(
@@ -671,7 +692,7 @@ export function EditorScreen({ navigation, route }: Props) {
 
   const handleZoomIn = useCallback(() => {
     const current = useEditorUiStore.getState().timelineZoom;
-    setTimelineZoom(Math.min(4, Number((current + 0.5).toFixed(1))));
+    setTimelineZoom(Math.min(6, Number((current + 0.5).toFixed(1))));
   }, [setTimelineZoom]);
 
   const handleZoomOut = useCallback(() => {
@@ -1398,6 +1419,7 @@ export function EditorScreen({ navigation, route }: Props) {
       isCaption: boolean,
       fontFamily?: string,
       animation?: string,
+      fontSize?: number,
     ) => {
       dispatch(
         addTextOverlay({
@@ -1408,6 +1430,7 @@ export function EditorScreen({ navigation, route }: Props) {
           isCaption,
           fontFamily,
           animation,
+          fontSize,
         }),
       );
     },
@@ -1654,7 +1677,7 @@ export function EditorScreen({ navigation, route }: Props) {
   );
 
   const handleSetPipPosition = useCallback(
-    (position: Vec2) => {
+    (position: Partial<Vec2>) => {
       const clip = targetClipRef.current;
       if (clip) {
         dispatch(updateClipPosition({ projectId, clipId: clip.id, position }));
@@ -1818,6 +1841,7 @@ export function EditorScreen({ navigation, route }: Props) {
           onToggleOriginalMute={handleToggleOriginalMute}
           onSelectOverlay={handleSelectClip}
           onTransformOverlay={handleTransformOverlay}
+          onEditTextOverlay={handleOpenInlineTextEdit}
           onDeleteOverlay={handleDeleteOverlayById}
           onTogglePlay={handleTogglePlay}
           onToggleFullscreen={handleToggleFullscreen}
@@ -1917,6 +1941,17 @@ export function EditorScreen({ navigation, route }: Props) {
           onUpdateTextStyle={handleUpdateSelectedTextStyle}
           onChangeScale={handleChangeScale}
           onRotate90={handleRotate}
+          onChangeRotation={rotationDeg => {
+            if (targetClipForEdit) {
+              dispatch(
+                updateClipTransform({
+                  projectId,
+                  clipId: targetClipForEdit.id,
+                  rotationDeg,
+                }),
+              );
+            }
+          }}
           onChangeOpacity={handleUpdateOpacity}
           onChangePosition={handleSetPipPosition}
           onUpdateAnimation={handleUpdateAnimation}
@@ -2048,6 +2083,47 @@ export function EditorScreen({ navigation, route }: Props) {
         </View>
       ) : null}
 
+      {/* INLINE ON-CANVAS TEXT EDIT BAR (triggered by double-tap or Edit button on canvas text) */}
+      {(() => {
+        const inlineClip = inlineEditClipId
+          ? allClips.find(c => c.id === inlineEditClipId) ?? null
+          : null;
+        if (!inlineClip || !inlineClip.textStyle) {
+          return null;
+        }
+        return (
+          <View testID="inline-text-edit-bar" style={styles.inlineTextEditBar}>
+            <AppIcon name="edit" size={14} color={colors.primary} />
+            <TextInput
+              testID="inline-text-edit-input"
+              autoFocus
+              multiline
+              value={inlineClip.textStyle.content}
+              onChangeText={content =>
+                dispatch(
+                  updateTextOverlayClip({
+                    projectId,
+                    clipId: inlineClip.id,
+                    textStyle: { content },
+                  }),
+                )
+              }
+              placeholder="Edit on-canvas text..."
+              placeholderTextColor={colors.textMuted}
+              style={styles.inlineTextEditInput}
+            />
+            <Pressable
+              testID="inline-text-edit-done"
+              accessibilityRole="button"
+              accessibilityLabel="Done editing text"
+              onPress={() => setInlineEditClipId(null)}
+              style={styles.inlineTextEditDoneBtn}>
+              <Text style={styles.inlineTextEditDoneText}>Done</Text>
+            </Pressable>
+          </View>
+        );
+      })()}
+
       {/* 4. DYNAMIC CONTEXT-AWARE FIXED BOTTOM TOOLBAR */}
       <EditorBottomToolbar
         activeTool={activeTool}
@@ -2120,5 +2196,40 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: colors.accent,
+  },
+  inlineTextEditBar: {
+    marginHorizontal: spacing.md,
+    marginBottom: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 12,
+    backgroundColor: colors.cardBackground,
+    borderWidth: 1.5,
+    borderColor: colors.primary,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  inlineTextEditInput: {
+    flex: 1,
+    minHeight: 32,
+    maxHeight: 84,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+    color: colors.textPrimary,
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  inlineTextEditDoneBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: colors.primary,
+  },
+  inlineTextEditDoneText: {
+    ...typography.caption,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
 });

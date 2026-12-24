@@ -41,6 +41,8 @@ export interface Vec2 {
 export interface ClipTransform {
   position: Vec2;
   scale: number;
+  scaleX?: number;
+  scaleY?: number;
   rotationDeg: number;
   flipH?: boolean;
   flipV?: boolean;
@@ -107,6 +109,9 @@ export interface TextOverlayStyle {
   shadowColor?: string;
   shadowRadius?: number;
   alignment: 'left' | 'center' | 'right';
+  letterSpacing?: number; // canonical design units (-2..12, default 0)
+  lineHeightMultiplier?: number; // multiplier of fontSize (0.85..2.2, default 1.24)
+  boxWidthNorm?: number; // max text wrap width as ratio of canvas width (0.2..0.95, default 0.88)
   animation?: string;
 }
 
